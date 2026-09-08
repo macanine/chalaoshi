@@ -105,8 +105,8 @@ export default function TeacherDetail({ tid }: { tid: string }) {
             </div>
           </section>
           <section className="panel" aria-hidden="true">
-            <div className="skeleton" style={{ width: 120, height: 20 }} />
-            <div className="course-grid" style={{ marginTop: 14 }}>
+            <div className="skeleton" style={{ width: 120, height: 20, marginBottom: 14 }} />
+            <div className="course-grid">
               {[0, 1, 2, 3].map((i) => (
                 <div className="skeleton" key={i} style={{ height: 90, borderRadius: 10 }} />
               ))}

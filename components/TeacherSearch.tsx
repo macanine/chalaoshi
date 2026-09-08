@@ -165,7 +165,7 @@ export default function TeacherSearch({ initialQ = '' }: { initialQ?: string }) 
 
       {/* 首次搜索尚无结果时给骨架占位, 与详情页/评论区的加载观感保持一致 */}
       {loading && teachers === null && (
-        <div aria-hidden="true">
+        <div className="results-skeleton" aria-hidden="true">
           {[0, 1, 2].map((i) => (
             <div className="teacher-card" key={i}>
               <div>

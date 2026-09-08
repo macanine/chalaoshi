@@ -195,9 +195,9 @@ export default function CommentSection({
         <div className="comment-list-skeleton" aria-hidden="true">
           {[0, 1, 2, 3].map((i) => (
             <div className="comment" key={i}>
-              <div className="skeleton" style={{ height: 14, width: '92%' }} />
-              <div className="skeleton" style={{ height: 14, width: '68%', marginTop: 8 }} />
-              <div className="skeleton" style={{ height: 11, width: 120, marginTop: 10 }} />
+              <div className="skeleton" style={{ height: 14, width: '92%', marginBottom: 8 }} />
+              <div className="skeleton" style={{ height: 14, width: '68%', marginBottom: 10 }} />
+              <div className="skeleton" style={{ height: 11, width: 120 }} />
             </div>
           ))}
         </div>

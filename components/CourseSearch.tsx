@@ -165,8 +165,11 @@ export default function CourseSearch({ initialCourse = '' }: { initialCourse?: s
 
       {/* 首次搜索尚无结果时给骨架占位, 与详情页/评论区的加载观感保持一致 */}
       {loading && rows === null && (
-        <div className="panel" aria-hidden="true">
-          <div className="skeleton" style={{ width: 130, height: 20 }} />
+        <section className="panel" aria-hidden="true">
+          <div className="section-head">
+            <div className="skeleton" style={{ width: 130, height: 20 }} />
+            <div className="skeleton" style={{ width: 64, height: 14 }} />
+          </div>
           <ol className="gpa-rank" style={{ marginTop: 10 }}>
             {[0, 1, 2, 3].map((i) => (
               <li key={i}>
@@ -181,7 +184,7 @@ export default function CourseSearch({ initialCourse = '' }: { initialCourse?: s
               </li>
             ))}
           </ol>
-        </div>
+        </section>
       )}
 
       {rows && <GpaTable rows={rows} course={searched} />}

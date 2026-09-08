@@ -462,6 +462,11 @@ textarea {
   margin: 18px 4px 10px;
 }
 
+/* 搜索结果骨架屏: 与 .results-count 相同的顶部留白, 否则首卡贴住搜索框 */
+.results-skeleton {
+  margin-top: 18px;
+}
+
 .teacher-list {
   list-style: none;
   margin: 0;
@@ -845,6 +850,11 @@ textarea {
 
 .comment-list-skeleton .comment {
   padding-top: 6px;
+}
+
+/* 骨架评论的元信息行与正文之间同样留出真实评论的 8px 间距(由 marginTop 提供) */
+.comment-list-skeleton .comment:last-of-type {
+  border-bottom: none;
 }
 
 /* ------------------------------------------------ table (横向滚动容器, docs 参数表在用) */
