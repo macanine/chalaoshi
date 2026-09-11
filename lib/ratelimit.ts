@@ -2,9 +2,18 @@
 
 type Window = { timestamps: number[]; lastSeen: number };
 
-const windows = new Map<string, Window>();
+type RateLimitState = { windows: Map<string, Window>; nextPruneAt: number };
+
+// 与 cache.ts 一样挂到 globalThis: Next.js 热重载会重新执行模块, 不挂的话计数器会被重置,
+// 开发/预览时 limiter 形同虚设。
+const state: RateLimitState =
+  (globalThis as typeof globalThis & { __chalaoshiRateLimit?: RateLimitState }).__chalaoshiRateLimit ??= {
+    windows: new Map(),
+    nextPruneAt: 0,
+  };
+
+const windows = state.windows;
 const MAX_CLIENTS = 5_000;
-let nextPruneAt = 0;
 
 function pruneWindows(now: number, windowMs: number): void {
   for (const [key, win] of windows) {
@@ -25,9 +34,9 @@ export function rateLimit(
     throw new RangeError('windowMs must be a positive finite number');
   }
   const now = Date.now();
-  if (now >= nextPruneAt) {
+  if (now >= state.nextPruneAt) {
     pruneWindows(now, windowMs);
-    nextPruneAt = now + Math.min(windowMs, 60_000);
+    state.nextPruneAt = now + Math.min(windowMs, 60_000);
   }
   let win = windows.get(key);
   if (!win) {

@@ -27,12 +27,28 @@ export function corsPreflight(): NextResponse {
   return new NextResponse(null, { status: 204, headers: CORS });
 }
 
+/** workerd 里 navigator.userAgent 固定为 Cloudflare-Workers; Node(Vercel/自托管)不是。
+ *  每次请求时判断, 不缓存到模块级(Cloudflare 的 env 填充晚于模块加载)。 */
+function isCloudflareWorker(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+}
+
+/** x-forwarded-for 取最右一跳: 该值由最近的可信代理追加, 客户端自己塞在左边的条目不会被采信。 */
+function lastHop(xff: string | null): string {
+  const parts = (xff ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : '';
+}
+
+/** 限流 key: 只采信部署平台覆写的客户端 IP。
+ *  cf-connecting-ip 仅在 Cloudflare 上由边缘覆写、不可伪造; 在 Vercel 和自托管上它只是一个普通
+ *  请求头, 客户端轮换它就能完全绕过限流, 所以只有确认跑在 Worker 上时才优先用它。
+ *  自托管(前面没有可信代理)时无法拿到真实 IP, 该场景的限流只能防误用, 不能防恶意伪造。 */
 function clientKey(req: Request): string {
-  const forwarded =
-    req.headers.get('cf-connecting-ip') ||
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    'local';
-  return forwarded.slice(0, 64) || 'local';
+  const header = (name: string) => req.headers.get(name)?.trim() ?? '';
+  const ip = isCloudflareWorker()
+    ? header('cf-connecting-ip') || lastHop(header('x-forwarded-for'))
+    : lastHop(header('x-forwarded-for')) || header('cf-connecting-ip');
+  return ip.slice(0, 64) || 'local';
 }
 
 function rateLimitPerMinute(): number {
