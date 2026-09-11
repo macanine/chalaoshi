@@ -167,9 +167,10 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  margin-left: 12px;
+  width: 44px; /* 触控目标下限 44px: 图标仍是 20px, 只放大命中区域 */
+  height: 44px;
+  margin-right: -6px; /* 抵消多出的内边距, 视觉上仍与容器右缘对齐 */
+  margin-left: 6px;
   border-radius: 10px;
   color: var(--muted);
   transition: color 0.15s, background 0.15s;
@@ -707,7 +708,7 @@ textarea {
 }
 
 .tab {
-  min-height: 40px;
+  min-height: 44px;
   padding: 7px 16px;
   font-size: 14px;
   border: 1px solid var(--border);
@@ -801,8 +802,8 @@ textarea {
 
 .pagination-nav,
 .pagination-page {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0 10px;
   color: var(--text);
   background: transparent;
@@ -1282,8 +1283,8 @@ textarea {
 
   .pagination-nav,
   .pagination-page {
-    min-width: 36px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .pagination-nav {
