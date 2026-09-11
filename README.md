@@ -33,6 +33,8 @@ pnpm dev   # http://localhost:3000
 | `CACHE_TTL_GPA` | `1800` | 绩点缓存（秒） |
 | `RATE_LIMIT_PER_MIN` | `60` | 每 IP 每分钟 API 上限，接受 `0`–`1000` 的整数，`0` 关闭；其他值回退到默认值 |
 
+> 所有数值型变量：留空（Cloudflare dashboard 里清空变量会注入空串）与非法值都回退到默认值，不会把缓存、熔断或限流静默关掉。
+
 ## API
 
 所有端点 `GET`、返回 JSON、带 CORS，并支持浏览器 `OPTIONS` 预检。`/api` 返回机器可读的端点索引，`/docs` 是渲染版文档页。
@@ -60,6 +62,8 @@ curl 'http://localhost:3000/api/search?q=陈建海'
 | `/course` | 按课程查各任课老师的平均绩点 |
 | `/teacher/<tid>` | 老师详情：评分、点名率、评论、课程绩点 |
 | `/docs` | 人类可读的 API 与 Agent Skill 文档 |
+
+页面接受同名查询参数重复出现（`?q=a&q=b`）时取第一个值，不会报错。
 
 `/api/recent` 和内存缓存一样是单实例、非持久状态：进程重启会清空，多实例部署不会相互同步，不能将它当作审计记录或精确的全站排行榜。
 

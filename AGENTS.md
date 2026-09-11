@@ -47,6 +47,8 @@ lib/
   ratelimit.ts            有界滑动窗口限流
   recent.ts               服务端「最近查询」记录（内存、单实例）
   colorScale.ts           评分/绩点动态色阶（读 CSS tokens）
+  env.ts                  环境变量读取（空白一律回退默认值）
+  params.ts               页面 searchParams 归一化（数组 → 首值）
   types.ts                API 结构类型
   apiEndpoints.ts         /api 与 /docs 共用的端点清单
 ```
@@ -64,18 +66,21 @@ lib/
 ### API
 
 1. `/api` 永远返回 JSON，绝不根据 `Accept` 跳转到 `/docs`。`/docs` 才是人类阅读的页面。
-2. 所有 Route Handler 都必须 `export const dynamic = 'force-dynamic'`，并在执行逻辑前调用 `enforceRateLimit(req)`。
+2. 所有 Route Handler 都必须 `export const dynamic = 'force-dynamic'`，并在执行逻辑前调用 `enforceRateLimit(req)`（包括 `[...path]` 兜底路由）。
 3. 通过 `json()` 返回响应，保证 CORS 一致；可抛出的上游调用放入 `try/catch` 并经 `handleError()` 映射。
 4. 动态参数先验证再请求上游。老师 `tid` 必须为数字；搜索词和课程名必须保持长度上限。
 5. 新端点必须同步更新 `lib/types.ts`、`lib/apiEndpoints.ts`、`/docs`，错误体必须有稳定的 `code`；上游错误保留 `upstreamStatus?` 与 `upstreamAttempts?`。429 必须保留 `Retry-After`。
 6. `/api/health?probe=1` 会访问上游，只可作为受限探测，不要将其改成未受保护的重请求接口。
+7. 页面 `searchParams` 的值可能是 `string[]`（同名参数出现多次，如 `?q=a&q=b`），必须经 `lib/params.ts` 的 `firstParam()` 归一化后再当字符串用，否则服务端渲染抛错、整页 500。
 
 ### Cloudflare 与配置
 
 1. 环境变量只可在请求时读取。Cloudflare Worker 的 `process.env` 填充晚于模块加载，禁止模块级读取配置。
-2. `next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 的 vars 注入 `next dev`；本地专属覆盖仍写入 `.env.local`，部署和 `cf:preview` 以 `wrangler.jsonc` 为准。
-3. 配置值必须校验有限性和合理范围，尤其是 TTL、超时、冷却期与每分钟限流。
-4. 不要改为 Next 数据缓存或上游 `fetch` 缓存。该项目依靠显式内存 TTL 缓存和 `cache: 'no-store'` 控制陈旧数据。
+2. 数值型配置一律经 `lib/env.ts` 的 `numEnv()` 读取：未设置和空白（Cloudflare dashboard 留空会注入空串）都回退默认值。不要直接 `Number(process.env.X ?? d)`——空白会变成 `0`，静默关掉缓存、熔断或限流。
+3. `next.config.ts` 通过 `initOpenNextCloudflareForDev()` 把 `wrangler.jsonc` 的 vars 注入 `next dev`；本地专属覆盖仍写入 `.env.local`，部署和 `cf:preview` 以 `wrangler.jsonc` 为准。
+4. 配置值必须校验有限性和合理范围，尤其是 TTL、超时、冷却期与每分钟限流。
+5. 不要改为 Next 数据缓存或上游 `fetch` 缓存。该项目依靠显式内存 TTL 缓存和 `cache: 'no-store'` 控制陈旧数据。
+6. 限流按客户端 IP 计数：只有 Cloudflare 边缘覆写的 `cf-connecting-ip` 可信，其他平台一律取 `x-forwarded-for` 的最后一跳（最近一跳由可信代理追加）。不要改回「取第一个跳」——那一段客户端可任意伪造，轮换即可绕过限流。
 
 ### SPA 与数据加载
 
