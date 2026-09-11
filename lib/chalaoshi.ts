@@ -4,6 +4,7 @@
  */
 
 import { cacheGet, cacheSet } from './cache';
+import { numEnv } from './env';
 import type { Comment, CommentSort, CourseGpa, GpaRow, TeacherDetail, TeacherHit } from './types';
 
 export interface UpstreamAttempt {
@@ -45,8 +46,8 @@ type CacheKind = keyof typeof DEFAULTS;
 const inFlight = new Map<string, Promise<unknown>>();
 
 function ttlSeconds(kind: CacheKind): number {
-  const v = Number(process.env[`CACHE_TTL_${kind}`]);
-  return Number.isFinite(v) && v >= 0 ? Math.min(v, 86_400) : DEFAULTS[kind];
+  const v = numEnv(`CACHE_TTL_${kind}`);
+  return v !== null && v >= 0 ? Math.min(v, 86_400) : DEFAULTS[kind];
 }
 
 function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
@@ -102,13 +103,13 @@ function getFallbackBases(): string[] {
 }
 
 function getTimeoutMs(): number {
-  const value = Number(process.env.CHALAOSHI_TIMEOUT_MS ?? 8000);
+  const value = numEnv('CHALAOSHI_TIMEOUT_MS') ?? 8000;
   return Number.isInteger(value) && value >= 3000 && value <= 120_000 ? value : 8000;
 }
 
 function getCooldownMs(): number {
-  const value = Number(process.env.FAILOVER_COOLDOWN_MS ?? 60_000);
-  return Number.isFinite(value) && value >= 0 ? Math.min(Math.floor(value), 3_600_000) : 60_000;
+  const value = numEnv('FAILOVER_COOLDOWN_MS') ?? 60_000;
+  return value >= 0 ? Math.min(Math.floor(value), 3_600_000) : 60_000;
 }
 
 // ---- 域级故障熔断: 某域名失败(CF 拦截/超时/5xx/空响应)后, 冷却期内跳过它, 冷却结束自动恢复 ----

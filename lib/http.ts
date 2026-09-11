@@ -2,6 +2,7 @@
 
 import { NextResponse } from 'next/server';
 import { UpstreamError } from './chalaoshi';
+import { numEnv } from './env';
 import { rateLimit } from './ratelimit';
 
 const CORS = {
@@ -35,7 +36,7 @@ function clientKey(req: Request): string {
 }
 
 function rateLimitPerMinute(): number {
-  const value = Number(process.env.RATE_LIMIT_PER_MIN ?? 60);
+  const value = numEnv('RATE_LIMIT_PER_MIN') ?? 60;
   return Number.isInteger(value) && value >= 0 && value <= MAX_RATE_LIMIT_PER_MINUTE ? value : 60;
 }
 
