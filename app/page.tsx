@@ -1,12 +1,13 @@
 import TeacherSearch from '@/components/TeacherSearch';
 import ZjuLogo from '@/components/ZjuLogo';
+import { firstParam } from '@/lib/params';
 
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string | string[] }>;
 }) {
-  const { q = '' } = await searchParams;
+  const q = firstParam((await searchParams).q);
 
   return (
     <>

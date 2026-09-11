@@ -1,15 +1,16 @@
 import type { Metadata } from 'next';
 import CourseSearch from '@/components/CourseSearch';
 import ZjuLogo from '@/components/ZjuLogo';
+import { firstParam } from '@/lib/params';
 
 export const metadata: Metadata = { title: '查绩点' };
 
 export default async function CoursePage({
   searchParams,
 }: {
-  searchParams: Promise<{ course?: string }>;
+  searchParams: Promise<{ course?: string | string[] }>;
 }) {
-  const { course = '' } = await searchParams;
+  const course = firstParam((await searchParams).course);
 
   return (
     <>
