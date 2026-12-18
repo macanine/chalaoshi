@@ -3,6 +3,45 @@
 import Link from 'next/link';
 import type { GpaRow } from '@/lib/types';
 import { gpaNum, rgbToCss, scaleColor, useThemeScale } from '@/lib/colorScale';
+import { label } from '@/lib/apiClient';
+import { useHoverPrefetch } from '@/lib/useHoverPrefetch';
+
+/** 单行: 独立组件才能为每行使用 ref(钩子不能写在 map 回调里) */
+function GpaRankRow({
+  row,
+  index,
+  color,
+}: {
+  row: GpaRow;
+  index: number;
+  color: string | undefined;
+}) {
+  const v = gpaNum(row.gpa);
+  // 点老师名会跳到搜索页并立刻发起一次搜索, 提前预热这条查询
+  const searchUrl = `/api/search?q=${encodeURIComponent(row.teacher)}`;
+  const ref = useHoverPrefetch<HTMLAnchorElement>(searchUrl, index);
+
+  return (
+    <li style={{ animationDelay: `${Math.min(index * 30, 240)}ms` }}>
+      <Link
+        className="gpa-rank-link"
+        href={`/?q=${encodeURIComponent(row.teacher)}`}
+        title={`查看 ${label(row.teacher)} 的教评`}
+        data-prefetch-url={searchUrl}
+        ref={ref}
+      >
+        <span className={`gpa-rank-pos${index < 3 ? ' top' : ''}`}>{index + 1}</span>
+        <span className="gpa-rank-info">
+          <span className="gpa-rank-teacher">{row.teacher}</span>
+          <span className="gpa-rank-count">{row.count ? `${row.count} 人上报` : '无上报人数'}</span>
+        </span>
+        <span className={`gpa-rank-val${v < 0 ? ' empty' : ''}`} style={color ? { color } : undefined}>
+          {row.gpa || '—'}
+        </span>
+      </Link>
+    </li>
+  );
+}
 
 export default function GpaTable({ rows, course = '' }: { rows: GpaRow[]; course?: string }) {
   const sorted = [...rows].sort((a, b) => gpaNum(b.gpa) - gpaNum(a.gpa));
@@ -33,28 +72,7 @@ export default function GpaTable({ rows, course = '' }: { rows: GpaRow[]; course
         <ol className="gpa-rank">
           {sorted.map((r, i) => {
             const v = gpaNum(r.gpa);
-            const color = v >= 0 ? colorFor(v) : undefined;
-            return (
-              <li key={`${r.teacher}-${r.gpa}-${i}`} style={{ animationDelay: `${Math.min(i * 30, 240)}ms` }}>
-                <Link
-                  className="gpa-rank-link"
-                  href={`/?q=${encodeURIComponent(r.teacher)}`}
-                  title={`查看 ${r.teacher} 的教评`}
-                >
-                  <span className={`gpa-rank-pos${i < 3 ? ' top' : ''}`}>{i + 1}</span>
-                  <span className="gpa-rank-info">
-                    <span className="gpa-rank-teacher">{r.teacher}</span>
-                    <span className="gpa-rank-count">{r.count ? `${r.count} 人上报` : '无上报人数'}</span>
-                  </span>
-                  <span
-                    className={`gpa-rank-val${v < 0 ? ' empty' : ''}`}
-                    style={color ? { color } : undefined}
-                  >
-                    {r.gpa || '—'}
-                  </span>
-                </Link>
-              </li>
-            );
+            return <GpaRankRow key={`${r.teacher}-${r.gpa}-${i}`} row={r} index={i} color={v >= 0 ? colorFor(v) : undefined} />;
           })}
         </ol>
       )}

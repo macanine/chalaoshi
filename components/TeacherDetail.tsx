@@ -4,10 +4,12 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import CommentSection from './CommentSection';
-import type { TeacherDetail as TeacherDetailData } from '@/lib/types';
-import { apiError, isTeacherDetail, readJson } from '@/lib/apiClient';
-import { gpaNum, rgbToCss, scaleColor, scoreNum, scoreT, useThemeScale } from '@/lib/colorScale';
+import type { CourseGpa, TeacherDetail as TeacherDetailData } from '@/lib/types';
+import { apiError, isTeacherDetail, label, readJson } from '@/lib/apiClient';
+import { gpaNum, rgbToCss, scaleColor, scoreNum, scoreT, useThemeScale, type Rgb } from '@/lib/colorScale';
 import { clientCacheGet, clientCacheSet } from '@/lib/clientCache';
+import { prefetch } from '@/lib/prefetch';
+import { useHoverPrefetch } from '@/lib/useHoverPrefetch';
 
 type State =
   | { status: 'loading' }
@@ -35,23 +37,67 @@ function BackBar() {
   );
 }
 
+/** 课程 chip: 一律新标签页打开, 不会再回到本页, 所以悬停和按下都值得预取。 */
+function CourseChip({
+  course,
+  index,
+  relT,
+  stops,
+}: {
+  course: CourseGpa;
+  index: number;
+  relT: number | null;
+  stops: Rgb[] | null;
+}) {
+  const gpaUrl = `/api/gpa?course=${encodeURIComponent(course.name)}`;
+  const ref = useHoverPrefetch<HTMLAnchorElement>(gpaUrl, index);
+  const chipColor = stops && relT !== null ? rgbToCss(scaleColor(relT, stops)) : undefined;
+
+  return (
+    <Link
+      className="course-chip course-chip-link"
+      href={`/course?course=${encodeURIComponent(course.name)}`}
+      target="_blank"
+      rel="noreferrer"
+      title={`新标签页查「${label(course.name)}」的绩点`}
+      data-prefetch-url={gpaUrl}
+      ref={ref}
+      onPointerDown={() => prefetch(gpaUrl)}
+    >
+      <span className="course-chip-name">{course.name}</span>
+      <span className="course-chip-gpa" style={chipColor ? { color: chipColor } : undefined}>
+        {course.gpa}
+      </span>
+      {course.count && <span className="course-chip-count">{course.count} 人</span>}
+    </Link>
+  );
+}
+
 export default function TeacherDetail({ tid }: { tid: string }) {
-  const [state, setState] = useState<State>({ status: 'loading' });
+  // 惰性初始化: 命中缓存(含 lib/prefetch.ts 的悬停预取)时首帧就渲染成品内容,
+  // 否则会先闪一帧骨架屏再切到数据。服务端渲染时 clientCache 为空, 仍是 loading。
+  const [state, setState] = useState<State>(() => {
+    const cached = clientCacheGet<TeacherDetailData>(`teacher:${tid}`);
+    return cached ? { status: 'ready', d: cached } : { status: 'loading' };
+  });
   const stops = useThemeScale();
 
   useEffect(() => {
     let alive = true;
-    const controller = new AbortController();
+    // 在 effect 作用域里声明: fetch 在异步分支里才发起, 清理函数也要能拿到它
+    let controller: AbortController | null = null;
     const key = `teacher:${tid}`;
-    const cached = clientCacheGet<TeacherDetailData>(key);
 
     (async () => {
+      const cached = clientCacheGet<TeacherDetailData>(key);
       if (cached) {
         setState({ status: 'ready', d: cached });
         document.title = `${cached.name} · ${cached.college} · 查老师`;
         return;
       }
       setState({ status: 'loading' });
+      // 控制器在真正发请求时才创建: 命中缓存时创建再 abort 只是白做一次
+      controller = new AbortController();
       try {
         const res = await fetch(`/api/teacher/${tid}`, { signal: controller.signal });
         const data = await readJson(res);
@@ -77,7 +123,10 @@ export default function TeacherDetail({ tid }: { tid: string }) {
 
     return () => {
       alive = false;
-      controller.abort();
+      // 只有请求仍在途且马上不会再被复用(切换 tid / 真离开)时才中断。
+      // 不做「页面卸载一律 abort」: 那样连预取刚拿到的响应也会被掐断, 预取就白做了;
+      // 让在途请求自然完成即可, 客户端缓存与浏览器缓存都会留下结果。
+      if (document.visibilityState !== 'hidden') controller?.abort();
     };
   }, [tid]);
 
@@ -193,28 +242,19 @@ export default function TeacherDetail({ tid }: { tid: string }) {
           <h2 className="section-title">课程绩点</h2>
           <span className="visually-hidden">格式: 平均绩点 / 人数</span>
           <div className="course-grid">
-            {d.courses.map((c) => {
-              const n = gpaNum(c.gpa);
-              const relT =
-                stops && courseRange > 0 && courseMin !== null && n >= 0 ? (n - courseMin) / courseRange : null;
-              const chipColor = stops && relT !== null ? rgbToCss(scaleColor(relT, stops)) : undefined;
-              return (
-                <Link
-                  className="course-chip course-chip-link"
-                  key={c.name}
-                  href={`/course?course=${encodeURIComponent(c.name)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={`新标签页查「${c.name}」的绩点`}
-                >
-                  <span className="course-chip-name">{c.name}</span>
-                  <span className="course-chip-gpa" style={chipColor ? { color: chipColor } : undefined}>
-                    {c.gpa}
-                  </span>
-                  {c.count && <span className="course-chip-count">{c.count} 人</span>}
-                </Link>
-              );
-            })}
+            {d.courses.map((c, i) => (
+              <CourseChip
+                key={c.name}
+                course={c}
+                index={i}
+                relT={
+                  stops && courseRange > 0 && courseMin !== null && gpaNum(c.gpa) >= 0
+                    ? (gpaNum(c.gpa) - courseMin) / courseRange
+                    : null
+                }
+                stops={stops}
+              />
+            ))}
           </div>
         </section>
       )}

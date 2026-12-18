@@ -6,7 +6,13 @@
 const store = new Map<string, { value: unknown; expires: number }>();
 const MAX_ENTRIES = 100;
 
-function pruneExpired(now = Date.now()): void {
+// 与服务端 cache.ts 同理: 写入不再全表扫描, 过期项由 cacheGet 即时删除, 容量由淘汰循环兜底
+const PRUNE_INTERVAL_MS = 15_000;
+let nextPruneAt = 0;
+
+function pruneExpired(now: number): void {
+  if (now < nextPruneAt) return;
+  nextPruneAt = now + PRUNE_INTERVAL_MS;
   for (const [key, entry] of store) {
     if (entry.expires >= now) continue;
     store.delete(key);

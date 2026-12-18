@@ -8,7 +8,15 @@ type CacheEntry<T> = { expires: number; value: T };
 const store: Map<string, CacheEntry<unknown>> = (globalThis as { __chalaoshiCache?: Map<string, CacheEntry<unknown>> }).__chalaoshiCache ??= new Map();
 const MAX_ENTRIES = 1_000;
 
-function pruneExpired(now = Date.now()): void {
+// 过期清理是 O(缓存条数) 的全表扫描, 而每次写缓存都做一遍会让高命中场景下
+// 每次缓存未命中的代价随缓存规模线性上涨。改为最多每 30s 扫一次:
+// 过期项在 cacheGet 里本来就会即时删除, 容量上限由底部的淘汰循环保证, 语义不变。
+const PRUNE_INTERVAL_MS = 30_000;
+let nextPruneAt = 0;
+
+function pruneExpired(now: number, force = false): void {
+  if (!force && now < nextPruneAt) return;
+  nextPruneAt = now + PRUNE_INTERVAL_MS;
   for (const [key, entry] of store) {
     if (entry.expires >= now) continue;
     store.delete(key);
@@ -43,6 +51,6 @@ export function cacheSet<T>(key: string, value: T, ttlMs: number): void {
 }
 
 export function cacheSize(): number {
-  pruneExpired();
+  pruneExpired(Date.now(), true);
   return store.size;
 }

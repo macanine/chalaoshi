@@ -67,7 +67,8 @@ export default function TeacherSearch({ initialQ = '' }: { initialQ?: string }) 
       setError(err instanceof Error ? err.message : '查询失败');
     } finally {
       if (seq === seqRef.current) {
-        requestRef.current = null;
+        // 已被更晚的请求取代(或被卸载)时不要清掉它的控制器, 否则会误 abort 新请求
+        if (requestRef.current === controller) requestRef.current = null;
         setLoading(false);
       }
     }
@@ -187,7 +188,7 @@ export default function TeacherSearch({ initialQ = '' }: { initialQ?: string }) 
             <ul className="teacher-list">
               {teachers.map((t, i) => (
                 <li key={t.tid} style={{ animationDelay: `${Math.min(i * 30, 240)}ms` }}>
-                  <TeacherCard teacher={t} />
+                  <TeacherCard teacher={t} index={i} />
                 </li>
               ))}
             </ul>

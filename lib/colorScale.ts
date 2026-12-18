@@ -7,7 +7,7 @@
  * - 集合内公平比较(同一门课的不同老师 / 同一位老师的不同课程)→ 相对区间 t=(v-min)/(max-min);
  * - 孤立单值(老师综合评分, 0-10 分制)→ 绝对位置 scoreT()。
  */
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
 export type Rgb = readonly [number, number, number];
 
@@ -45,17 +45,46 @@ export function readThemeScale(): Rgb[] {
   ];
 }
 
-/** 挂载后读取主题色阶; 系统明暗切换时自动更新。未挂载时返回 null, 调用方用默认色兜底。 */
+// 主题色阶在整页内是唯一的一份: 缓存在模块级, 由单个 media query 监听器作废。
+// 之前每个徽章各自 useState + matchMedia + getComputedStyle, 搜索页渲染多少张卡片
+// 就要在挂载后跑多少次样式重算。
+let cachedStops: Rgb[] | null = null;
+let mediaQuery: MediaQueryList | null = null;
+const listeners = new Set<() => void>();
+
+function invalidateThemeScale(): void {
+  cachedStops = null;
+  for (const listener of listeners) listener();
+}
+
+function subscribeThemeScale(onStoreChange: () => void): () => void {
+  listeners.add(onStoreChange);
+  if (!mediaQuery && typeof window !== 'undefined') {
+    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    mediaQuery.addEventListener('change', invalidateThemeScale);
+  }
+  return () => {
+    listeners.delete(onStoreChange);
+    if (listeners.size === 0 && mediaQuery) {
+      mediaQuery.removeEventListener('change', invalidateThemeScale);
+      mediaQuery = null;
+      cachedStops = null;
+    }
+  };
+}
+
+/** 挂载后读取主题色阶, 系统明暗切换时自动失效。服务端快照为 null, 调用方用默认色兜底。
+ *  返回值引用稳定: 快照未失效时始终返回同一数组, 不会让消费组件重复渲染。 */
 export function useThemeScale(): Rgb[] | null {
-  const [stops, setStops] = useState<Rgb[] | null>(null);
-  useEffect(() => {
-    const apply = () => setStops(readThemeScale());
-    apply();
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    mq.addEventListener('change', apply);
-    return () => mq.removeEventListener('change', apply);
-  }, []);
-  return stops;
+  return useSyncExternalStore(
+    subscribeThemeScale,
+    () => {
+      if (typeof document === 'undefined') return null;
+      cachedStops ??= readThemeScale();
+      return cachedStops;
+    },
+    () => null
+  );
 }
 
 /** t∈[0,1] → 插值颜色(内部已 clamp); 端点不足时退回默认色阶 */

@@ -76,7 +76,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </span>
           </div>
         </footer>
-        <Script src="https://events.vercount.one/js" strategy="afterInteractive" />
+        {/* 访问计数与页面功能无关: 延到浏览器空闲再加载, 不跟首屏数据请求抢连接 */}
+        <Script src="https://events.vercount.one/js" strategy="lazyOnload" />
       </body>
     </html>
   );

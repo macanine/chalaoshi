@@ -89,3 +89,10 @@ export function replaceUrlParam(key: string, value: string) {
   else url.searchParams.delete(key);
   window.history.replaceState(null, '', url);
 }
+
+/** 上游老师名/课程名直接插进 title 模板会拼出非预期的文案(名字里带「」、换行或省略号时尤其明显),
+ *  这里截断到合理长度并压掉控制字符与换行。 */
+export function label(text: string, max = 60): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? flat.slice(0, max) : flat;
+}

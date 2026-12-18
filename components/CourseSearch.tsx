@@ -68,7 +68,8 @@ export default function CourseSearch({ initialCourse = '' }: { initialCourse?: s
       setError(err instanceof Error ? err.message : '查询失败');
     } finally {
       if (seq === seqRef.current) {
-        requestRef.current = null;
+        // 已被更晚的请求取代(或被卸载)时不要清掉它的控制器, 否则会误 abort 新请求
+        if (requestRef.current === controller) requestRef.current = null;
         setLoading(false);
       }
     }
