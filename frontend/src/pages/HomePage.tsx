@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'motion/react';
 import {
   ArrowUpRight,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { prefetchTeacherPage } from '../lib/boot';
 import { usePageMeta } from '../lib/pageMeta';
 import CourseGrid from '../components/CourseGrid';
 import { HeroBrandLockup } from '../components/BrandMark';
@@ -31,6 +32,7 @@ type DropItem =
 
 export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | 'course') => void }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   usePageMeta('查老师 Pro · 浙江大学匿名教评与选课绩点平台', '查询浙江大学教师评价、授课课程、点名情况和历史绩点，按姓名、拼音或学院查找老师，参考同学的匿名选课体验。',
     ['q', 'college', 'sort', 'minScore'].some((key) => searchParams.has(key)));
@@ -357,7 +359,10 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
                                   role="option"
                                   aria-selected={idx === activeIdx}
                                   className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
-                                  onMouseEnter={() => setActiveIdx(idx)}
+                                  onMouseEnter={() => {
+                                    setActiveIdx(idx);
+                                    if (item.kind === 'teacher') prefetchTeacherPage(qc, item.tid);
+                                  }}
                                   onClick={() => pickDropItem(item)}
                                 >
                                   <div style={{ minWidth: 0 }}>
@@ -480,7 +485,13 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
           )}
         </div>
 
-        {!isFiltering && <HeroHorizon label="探索榜单与学院" />}
+        {!isFiltering && (
+          <HeroHorizon
+            label="探索榜单与学院"
+            visits={discover?.stats.visits}
+            queries={discover?.stats.queries}
+          />
+        )}
       </section>
 
       <div className="container">

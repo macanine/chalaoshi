@@ -23,6 +23,7 @@ export interface AdminOverviewPayload {
       teacherViews: number;
       courseViews: number;
       uv: number;
+      visits: number;
       newComments: number;
       newRatings: number;
       newSubmissions: number;
@@ -34,6 +35,8 @@ export interface AdminOverviewPayload {
       comments: number;
       localComments: number;
       ratings: number;
+      visits: number;
+      queries: number;
       pendingSubmissions: number;
       reportedComments: number;
       hiddenComments: number;

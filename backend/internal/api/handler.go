@@ -335,14 +335,8 @@ func (s *Server) searchTeachersLocalFirst(ctx context.Context, q string) ([]stor
 func (s *Server) loadTeacherLocalFirst(ctx context.Context, tid int64, viewerHash string) (*store.TeacherDetailV2, error) {
 	detail, err := s.db.GetTeacherDetail(ctx, tid, viewerHash)
 	if err == nil {
-		if !detail.DetailSynced && tid < 1000000 && s.syncer.Enabled() {
-			// We only had a stub from search -> fetch full detail now
-			if sErr := s.syncer.SyncTeacherNow(ctx, tid, false); sErr == nil {
-				if fresh, gErr := s.db.GetTeacherDetail(ctx, tid, viewerHash); gErr == nil {
-					detail = fresh
-				}
-			}
-		} else if s.syncer.IsStale(detail.LastSyncedAt) {
+		if (!detail.DetailSynced && tid < 1000000) || s.syncer.IsStale(detail.LastSyncedAt) {
+			// Local-first: return the stored record immediately and refresh quietly in the background.
 			s.syncer.EnqueueTeacher(tid)
 		}
 		return detail, nil
@@ -449,14 +443,11 @@ func (s *Server) ensureCommentsSynced(ctx context.Context, tid int64) error {
 	if tid >= 1000000 || !s.syncer.Enabled() {
 		return nil
 	}
-	d, err := s.db.GetTeacherDetail(ctx, tid, "")
+	commentsSynced, lastSyncedAt, err := s.db.GetTeacherSyncState(ctx, tid)
 	if err != nil {
 		return err
 	}
-	if !d.CommentsSynced {
-		return s.syncer.SyncCommentsNow(ctx, tid)
-	}
-	if s.syncer.IsStale(d.LastSyncedAt) {
+	if !commentsSynced || s.syncer.IsStale(lastSyncedAt) {
 		s.syncer.EnqueueComments(tid)
 	}
 	return nil
@@ -1147,6 +1138,7 @@ func (s *Server) handleV2ReportGPA(w http.ResponseWriter, r *http.Request) {
 func (s *Server) invalidateGlobalCaches(ctx context.Context) {
 	s.cache.Delete(ctx, "discover", "stats", "colleges", "recent")
 	s.cache.DeletePrefix(ctx, "search:")
+	s.cache.DeletePrefix(ctx, "page:")
 }
 
 func (s *Server) spaHandler(staticDir string) http.Handler {

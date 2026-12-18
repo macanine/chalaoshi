@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -90,6 +91,141 @@ type pageInfo struct {
 
 type pageLink struct {
 	Path, Text string
+}
+
+type clientBoot struct {
+	Discover   *store.DiscoverResult  `json:"discover,omitempty"`
+	Recent     *store.RecentQueries   `json:"recent,omitempty"`
+	Teacher    *store.TeacherDetailV2 `json:"teacher,omitempty"`
+	Comments   *store.CommentPage     `json:"comments,omitempty"`
+	Course     *store.CourseDetail    `json:"course,omitempty"`
+	CourseList *store.CourseList      `json:"courseList,omitempty"`
+	ServedAt   int64                  `json:"servedAt"`
+}
+
+func (s *Server) bootDiscover(ctx context.Context) *store.DiscoverResult {
+	res, err := cache.GetOrLoad(ctx, s.cache, "discover", 30*time.Second, 3*time.Minute, func(ctx context.Context) (store.DiscoverResult, error) {
+		v, err := s.db.GetDiscover(ctx)
+		if err != nil {
+			return store.DiscoverResult{}, err
+		}
+		return *v, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return &res
+}
+
+func (s *Server) bootRecent(ctx context.Context) *store.RecentQueries {
+	res, err := cache.GetOrLoad(ctx, s.cache, "recent", 15*time.Second, 60*time.Second, func(ctx context.Context) (store.RecentQueries, error) {
+		return s.db.GetRecentQueries(ctx), nil
+	})
+	if err != nil {
+		return nil
+	}
+	return &res
+}
+
+func (s *Server) bootTeacher(ctx context.Context, tid int64) *store.TeacherDetailV2 {
+	key := fmt.Sprintf("teacher:%d:boot", tid)
+	detail, err := cache.GetOrLoad(ctx, s.cache, key, 15*time.Second, 0, func(ctx context.Context) (store.TeacherDetailV2, error) {
+		v, err := s.db.GetTeacherDetail(ctx, tid, "")
+		if err != nil {
+			return store.TeacherDetailV2{}, err
+		}
+		return *v, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return &detail
+}
+
+func (s *Server) bootComments(ctx context.Context, tid int64) *store.CommentPage {
+	key := fmt.Sprintf("comments:%d:boot", tid)
+	page, err := cache.GetOrLoad(ctx, s.cache, key, 10*time.Second, 0, func(ctx context.Context) (store.CommentPage, error) {
+		items, total, err := s.db.GetComments(ctx, store.CommentFilter{
+			TID:    tid,
+			Sort:   "time",
+			Limit:  20,
+			Offset: 0,
+		})
+		if err != nil {
+			return store.CommentPage{}, err
+		}
+		return store.CommentPage{
+			TID:      strconv.FormatInt(tid, 10),
+			Sort:     "time",
+			Total:    total,
+			Offset:   0,
+			Limit:    20,
+			Comments: items,
+		}, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return &page
+}
+
+func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDetail {
+	key := "course:" + course + ":boot"
+	rows, err := cache.GetOrLoad(ctx, s.cache, key, 15*time.Second, 0, func(ctx context.Context) ([]store.CourseTeacherRow, error) {
+		rows, _, err := s.db.GetCourseTeachers(ctx, course)
+		return rows, err
+	})
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	return &store.CourseDetail{Course: course, Rows: rows}
+}
+
+func (s *Server) bootCourseList(ctx context.Context) *store.CourseList {
+	key := "page:courses:list:36"
+	list, err := cache.GetOrLoad(ctx, s.cache, key, 30*time.Second, 0, func(ctx context.Context) (store.CourseList, error) {
+		courses, err := s.db.SearchCourses(ctx, "", 36)
+		if err != nil {
+			return store.CourseList{}, err
+		}
+		return store.CourseList{Query: "", Courses: courses}, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return &list
+}
+
+func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int) *clientBoot {
+	if status != http.StatusOK || r.URL.Path == "/_ops" {
+		return nil
+	}
+	boot := &clientBoot{ServedAt: time.Now().UnixMilli()}
+	switch {
+	case r.URL.Path == "/":
+		boot.Discover = s.bootDiscover(ctx)
+		boot.Recent = s.bootRecent(ctx)
+	case r.URL.Path == "/course":
+		boot.Recent = s.bootRecent(ctx)
+		boot.CourseList = s.bootCourseList(ctx)
+	case strings.HasPrefix(r.URL.Path, "/course/"):
+		course := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/course/"))
+		if course != "" {
+			boot.Course = s.bootCourse(ctx, course)
+		}
+		boot.Recent = s.bootRecent(ctx)
+	case strings.HasPrefix(r.URL.Path, "/teacher/"):
+		if tid, err := parseTID(strings.TrimPrefix(r.URL.Path, "/teacher/")); err == nil {
+			boot.Teacher = s.bootTeacher(ctx, tid)
+			if boot.Teacher != nil {
+				boot.Comments = s.bootComments(ctx, tid)
+			}
+		}
+	}
+	if boot.Discover == nil && boot.Recent == nil && boot.Teacher == nil && boot.Comments == nil && boot.Course == nil && boot.CourseList == nil {
+		return nil
+	}
+	return boot
 }
 
 func (s *Server) page(r *http.Request) (pageInfo, int) {
@@ -219,6 +355,9 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 	if strings.HasPrefix(info.Robots, "noindex") {
 		w.Header().Set("X-Robots-Tag", info.Robots)
 	}
+	if r.Method == http.MethodGet && status == http.StatusOK && r.URL.Path != "/_ops" {
+		s.recordEvent(r, "visit", r.URL.Path, r.URL.Path)
+	}
 	var head, body bytes.Buffer
 	if err := pageHead.Execute(&head, info); err != nil {
 		http.Error(w, "页面暂时不可用", 500)
@@ -230,6 +369,13 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 	}
 	html = bytes.Replace(html, []byte(`<meta name="page-head" />`), head.Bytes(), 1)
 	html = bytes.Replace(html, []byte(`<div id="root">`), append([]byte(`<div id="root">`), body.Bytes()...), 1)
+	if boot := s.bootForRequest(r.Context(), r, status); boot != nil {
+		if raw, mErr := json.Marshal(boot); mErr == nil {
+			script := append([]byte(`<script id="chalaoshi-boot" type="application/json">`), raw...)
+			script = append(script, []byte(`</script>`)...)
+			html = bytes.Replace(html, []byte(`<!--chalaoshi-boot-->`), script, 1)
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	w.Write(html)

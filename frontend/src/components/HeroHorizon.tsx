@@ -1,8 +1,24 @@
 import { ChevronsDown } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 
-export default function HeroHorizon({ label }: { label: string }) {
+function formatMetric(value?: number): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.round(value)).toLocaleString('zh-CN');
+}
+
+export default function HeroHorizon({
+  label,
+  visits,
+  queries,
+}: {
+  label: string;
+  visits?: number;
+  queries?: number;
+}) {
   const reduceMotion = useReducedMotion();
+  const visitsText = formatMetric(visits);
+  const queriesText = formatMetric(queries);
+  const showStats = visitsText !== null && queriesText !== null;
 
   return (
     <div className="hero-horizon">
@@ -54,20 +70,34 @@ export default function HeroHorizon({ label }: { label: string }) {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <motion.a
-        href="#discover"
-        className="discover-pull-bar"
-        initial={reduceMotion ? false : { opacity: 0, y: 5 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.44, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
-        onClick={(event) => {
-          event.preventDefault();
-          document.getElementById('discover')?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth' });
-        }}
-      >
-        {label}
-        <ChevronsDown size={14} className="discover-pull-chevron" aria-hidden="true" />
-      </motion.a>
+      <div className="discover-pull-row">
+        <motion.a
+          href="#discover"
+          className="discover-pull-bar"
+          initial={reduceMotion ? false : { opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.44, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          onClick={(event) => {
+            event.preventDefault();
+            document.getElementById('discover')?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth' });
+          }}
+        >
+          {label}
+          <ChevronsDown size={14} className="discover-pull-chevron" aria-hidden="true" />
+        </motion.a>
+        {showStats && (
+          <motion.div
+            className="discover-stats tabular"
+            initial={reduceMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.4, delay: 0.24 }}
+          >
+            <span>访问数 <strong>{visitsText}</strong></span>
+            <span className="discover-stats-sep" aria-hidden="true">·</span>
+            <span>查询数 <strong>{queriesText}</strong></span>
+          </motion.div>
+        )}
+      </div>
     </div>
   );
 }

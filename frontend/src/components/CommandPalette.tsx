@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { prefetchTeacherPage } from '../lib/boot';
 import HighlightText from './HighlightText';
 import ScoreBadge from './ScoreBadge';
 
@@ -34,6 +35,7 @@ function previewCount() {
 
 export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const { pathname } = useLocation();
   const [selection, setSelection] = useState<Scope | null>(null);
   const scope = selection ?? (pathname.startsWith('/course') ? 'course' : 'all');
@@ -271,7 +273,10 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
                     <button
                       type="button"
                       className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
-                      onMouseEnter={() => setActiveIdx(idx)}
+                      onMouseEnter={() => {
+                        setActiveIdx(idx);
+                        if (item.kind === 'teacher') prefetchTeacherPage(qc, item.tid);
+                      }}
                       onClick={() => selectItem(item)}
                     >
                       <div style={{ minWidth: 0 }}>

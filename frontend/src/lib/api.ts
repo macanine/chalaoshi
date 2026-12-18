@@ -1,9 +1,10 @@
 import type {
   Announcement,
+  CommentPage,
   CommentItem,
   CommentSort,
-  CourseHit,
-  CourseTeacherRow,
+  CourseDetailResult,
+  CourseListResult,
   DiscoverResult,
   RecentQueries,
   SiteConfig,
@@ -150,25 +151,18 @@ export const api = {
     if (params.tag) sp.set('tag', params.tag);
     sp.set('limit', String(params.limit ?? 20));
     sp.set('offset', String(params.offset ?? 0));
-    return request<{
-      tid: string;
-      sort: CommentSort;
-      total: number;
-      offset: number;
-      limit: number;
-      comments: CommentItem[];
-    }>(`/api/v2/teachers/${encodeURIComponent(tid)}/comments?${sp.toString()}`);
+    return request<CommentPage>(`/api/v2/teachers/${encodeURIComponent(tid)}/comments?${sp.toString()}`);
   },
 
   listCourses: (q = '', limit = 30) => {
     const sp = new URLSearchParams();
     if (q) sp.set('q', q);
     sp.set('limit', String(limit));
-    return request<{ query: string; courses: CourseHit[] }>(`/api/v2/courses?${sp.toString()}`);
+    return request<CourseListResult>(`/api/v2/courses?${sp.toString()}`);
   },
 
   getCourseDetail: (name: string) =>
-    request<{ course: string; rows: CourseTeacherRow[] }>(
+    request<CourseDetailResult>(
       `/api/v2/courses/${encodeURIComponent(name)}`
     ),
 

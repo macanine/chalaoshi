@@ -2,18 +2,14 @@ import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Sparkles } from 'lucide-react';
 import type { TeacherHit } from '../lib/types';
-import { api } from '../lib/api';
+import { prefetchTeacherPage } from '../lib/boot';
 import ScoreBadge from './ScoreBadge';
 
 export default function TeacherCard({ teacher }: { teacher: TeacherHit }) {
   const qc = useQueryClient();
 
   function prefetchDetail() {
-    void qc.prefetchQuery({
-      queryKey: ['teacher', teacher.tid],
-      queryFn: () => api.getTeacher(teacher.tid),
-      staleTime: 60 * 1000,
-    });
+    prefetchTeacherPage(qc, teacher.tid);
   }
 
   return (

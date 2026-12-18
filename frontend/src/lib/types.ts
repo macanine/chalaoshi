@@ -92,6 +92,15 @@ export interface CommentItem {
   viewerVote: number; // -1, 0, 1
 }
 
+export interface CommentPage {
+  tid: string;
+  sort: CommentSort;
+  total: number;
+  offset: number;
+  limit: number;
+  comments: CommentItem[];
+}
+
 export interface CourseHit {
   id: number;
   name: string;
@@ -118,6 +127,16 @@ export interface CourseTeacherRow {
   source: string;
 }
 
+export interface CourseDetailResult {
+  course: string;
+  rows: CourseTeacherRow[];
+}
+
+export interface CourseListResult {
+  query: string;
+  courses: CourseHit[];
+}
+
 export interface CollegeStat {
   name: string;
   teacherCount: number;
@@ -128,6 +147,8 @@ export interface SiteStats {
   courses: number;
   comments: number;
   ratings: number;
+  visits: number;
+  queries: number;
 }
 
 export interface SuggestResult {

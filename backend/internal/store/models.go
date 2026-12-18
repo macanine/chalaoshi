@@ -68,6 +68,25 @@ type RecentQueries struct {
 	Courses  []RecentCourse  `json:"courses"`
 }
 
+type CommentPage struct {
+	TID      string      `json:"tid"`
+	Sort     string      `json:"sort"`
+	Total    int         `json:"total"`
+	Offset   int         `json:"offset"`
+	Limit    int         `json:"limit"`
+	Comments []CommentV2 `json:"comments"`
+}
+
+type CourseDetail struct {
+	Course string             `json:"course"`
+	Rows   []CourseTeacherRow `json:"rows"`
+}
+
+type CourseList struct {
+	Query   string      `json:"query"`
+	Courses []CourseHit `json:"courses"`
+}
+
 // --- V2 Rich Types ---
 
 type ScoreBucket struct {
@@ -199,6 +218,8 @@ type SiteStats struct {
 	Courses  int64 `json:"courses"`
 	Comments int64 `json:"comments"`
 	Ratings  int64 `json:"ratings"`
+	Visits   int64 `json:"visits"`
+	Queries  int64 `json:"queries"`
 }
 
 type Announcement struct {

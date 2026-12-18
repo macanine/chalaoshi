@@ -698,6 +698,17 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 	}, nil
 }
 
+func (s *Store) GetTeacherSyncState(ctx context.Context, tid int64) (commentsSynced bool, lastSyncedAt *time.Time, err error) {
+	err = s.pool.QueryRow(ctx, `
+		SELECT comments_synced, last_synced_at
+		FROM teachers WHERE tid = $1
+	`, tid).Scan(&commentsSynced, &lastSyncedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, ErrNotFound
+	}
+	return commentsSynced, lastSyncedAt, err
+}
+
 func (s *Store) IncrementTeacherView(ctx context.Context, tid int64) {
 	_, _ = s.pool.Exec(ctx, `UPDATE teachers SET view_count = view_count + 1 WHERE tid = $1`, tid)
 }
@@ -872,6 +883,11 @@ func (s *Store) GetStats(ctx context.Context) (SiteStats, error) {
 	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM courses`).Scan(&st.Courses)
 	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM comments WHERE status = 'visible'`).Scan(&st.Comments)
 	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(effective_rating_count), 0) FROM teachers`).Scan(&st.Ratings)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE((SELECT value FROM site_counters WHERE key = 'visits'), 0),
+			COALESCE((SELECT value FROM site_counters WHERE key = 'queries'), 0)
+	`).Scan(&st.Visits, &st.Queries)
 	return st, nil
 }
 

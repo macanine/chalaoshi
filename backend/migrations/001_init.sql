@@ -213,7 +213,7 @@ CREATE INDEX IF NOT EXISTS idx_submissions_status_created ON submissions (status
 -- Lightweight query & visit analytics telemetry
 CREATE TABLE IF NOT EXISTS access_events (
     id BIGSERIAL PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('search', 'teacher', 'course', 'api')),
+    kind TEXT NOT NULL CHECK (kind IN ('search', 'teacher', 'course', 'api', 'visit')),
     target_key TEXT NOT NULL DEFAULT '',
     target_label TEXT NOT NULL DEFAULT '',
     visitor_hash TEXT NOT NULL DEFAULT '',
@@ -221,6 +221,31 @@ CREATE TABLE IF NOT EXISTS access_events (
 );
 CREATE INDEX IF NOT EXISTS idx_access_events_created ON access_events (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_access_events_kind_created ON access_events (kind, created_at DESC);
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'access_events_kind_check'
+          AND pg_get_constraintdef(oid) NOT LIKE '%visit%'
+    ) THEN
+        ALTER TABLE access_events DROP CONSTRAINT access_events_kind_check;
+        ALTER TABLE access_events
+            ADD CONSTRAINT access_events_kind_check
+            CHECK (kind IN ('search', 'teacher', 'course', 'api', 'visit'));
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS site_counters (
+    key TEXT PRIMARY KEY,
+    value BIGINT NOT NULL DEFAULT 0
+);
+INSERT INTO site_counters (key, value)
+SELECT 'visits', count(*) FROM access_events WHERE kind = 'visit'
+ON CONFLICT (key) DO NOTHING;
+INSERT INTO site_counters (key, value)
+SELECT 'queries', count(*) FROM access_events WHERE kind IN ('search', 'teacher', 'course')
+ON CONFLICT (key) DO NOTHING;
 
 
 

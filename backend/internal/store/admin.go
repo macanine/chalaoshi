@@ -48,21 +48,24 @@ type AdminOverview struct {
 		TeacherViews   int `json:"teacherViews"`
 		CourseViews    int `json:"courseViews"`
 		UV             int `json:"uv"`
+		Visits         int `json:"visits"`
 		NewComments    int `json:"newComments"`
 		NewRatings     int `json:"newRatings"`
 		NewSubmissions int `json:"newSubmissions"`
 	} `json:"today"`
 	Totals struct {
-		Teachers            int `json:"teachers"`
-		LocalTeachers       int `json:"localTeachers"`
-		Courses             int `json:"courses"`
-		Comments            int `json:"comments"`
-		LocalComments       int `json:"localComments"`
-		Ratings             int `json:"ratings"`
-		PendingSubmissions  int `json:"pendingSubmissions"`
-		ReportedComments    int `json:"reportedComments"`
-		HiddenComments      int `json:"hiddenComments"`
-		ActiveAnnouncements int `json:"activeAnnouncements"`
+		Teachers            int   `json:"teachers"`
+		LocalTeachers       int   `json:"localTeachers"`
+		Courses             int   `json:"courses"`
+		Comments            int   `json:"comments"`
+		LocalComments       int   `json:"localComments"`
+		Ratings             int   `json:"ratings"`
+		Visits              int64 `json:"visits"`
+		Queries             int64 `json:"queries"`
+		PendingSubmissions  int   `json:"pendingSubmissions"`
+		ReportedComments    int   `json:"reportedComments"`
+		HiddenComments      int   `json:"hiddenComments"`
+		ActiveAnnouncements int   `json:"activeAnnouncements"`
 	} `json:"totals"`
 	Crawl struct {
 		TeachersDone     int        `json:"teachersDone"`
@@ -138,8 +141,19 @@ func (s *Store) RecordAccessEvent(ctx context.Context, kind, key, label, visitor
 		label = label[:120]
 	}
 	_, _ = s.pool.Exec(ctx, `
-		INSERT INTO access_events (kind, target_key, target_label, visitor_hash)
-		VALUES ($1, $2, $3, $4)
+		WITH inserted AS (
+			INSERT INTO access_events (kind, target_key, target_label, visitor_hash)
+			VALUES ($1, $2, $3, $4)
+			RETURNING kind
+		)
+		INSERT INTO site_counters (key, value)
+		SELECT
+			CASE WHEN kind = 'visit' THEN 'visits' ELSE 'queries' END,
+			count(*)
+		FROM inserted
+		WHERE kind IN ('visit', 'search', 'teacher', 'course')
+		GROUP BY 1
+		ON CONFLICT (key) DO UPDATE SET value = site_counters.value + EXCLUDED.value
 	`, kind, key, label, visitorHash)
 }
 
@@ -252,14 +266,15 @@ func (s *Store) GetAdminOverview(ctx context.Context) (*AdminOverview, error) {
 	// Today's telemetry (local DB timezone midnight)
 	_ = s.pool.QueryRow(ctx, `
 		SELECT
-			count(*),
+			count(*) FILTER (WHERE kind IN ('search', 'teacher', 'course')),
 			count(*) FILTER (WHERE kind = 'search'),
 			count(*) FILTER (WHERE kind = 'teacher'),
 			count(*) FILTER (WHERE kind = 'course'),
-			count(DISTINCT NULLIF(visitor_hash, ''))
+			count(DISTINCT NULLIF(visitor_hash, '')),
+			count(*) FILTER (WHERE kind = 'visit')
 		FROM access_events
 		WHERE created_at >= date_trunc('day', now())
-	`).Scan(&ov.Today.Queries, &ov.Today.Searches, &ov.Today.TeacherViews, &ov.Today.CourseViews, &ov.Today.UV)
+	`).Scan(&ov.Today.Queries, &ov.Today.Searches, &ov.Today.TeacherViews, &ov.Today.CourseViews, &ov.Today.UV, &ov.Today.Visits)
 
 	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM comments WHERE source = 'local' AND created_at >= date_trunc('day', now())`).Scan(&ov.Today.NewComments)
 	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM teacher_ratings WHERE created_at >= date_trunc('day', now())`).Scan(&ov.Today.NewRatings)
@@ -277,7 +292,9 @@ func (s *Store) GetAdminOverview(ctx context.Context) (*AdminOverview, error) {
 			(SELECT count(*) FROM submissions WHERE status = 'pending'),
 			(SELECT count(*) FROM comments WHERE report_count > 0 AND status = 'visible'),
 			(SELECT count(*) FROM comments WHERE status = 'hidden'),
-			(SELECT count(*) FROM announcements WHERE active = TRUE)
+			(SELECT count(*) FROM announcements WHERE active = TRUE),
+			(SELECT COALESCE(value, 0) FROM site_counters WHERE key = 'visits'),
+			(SELECT COALESCE(value, 0) FROM site_counters WHERE key = 'queries')
 	`).Scan(
 		&ov.Totals.Teachers,
 		&ov.Totals.LocalTeachers,
@@ -289,6 +306,8 @@ func (s *Store) GetAdminOverview(ctx context.Context) (*AdminOverview, error) {
 		&ov.Totals.ReportedComments,
 		&ov.Totals.HiddenComments,
 		&ov.Totals.ActiveAnnouncements,
+		&ov.Totals.Visits,
+		&ov.Totals.Queries,
 	)
 
 	// Crawl checkpoint summary
@@ -311,7 +330,7 @@ func (s *Store) GetAdminOverview(ctx context.Context) (*AdminOverview, error) {
 		)
 		SELECT
 			to_char(days.d, 'MM-DD'),
-			count(e.id),
+			count(e.id) FILTER (WHERE e.kind IN ('search', 'teacher', 'course')),
 			count(e.id) FILTER (WHERE e.kind = 'search'),
 			count(e.id) FILTER (WHERE e.kind = 'teacher'),
 			count(e.id) FILTER (WHERE e.kind = 'course'),

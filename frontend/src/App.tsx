@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { api } from './lib/api';
+import { applyBootData, readBoot } from './lib/boot';
 import {
   Bell,
   BookOpen,
@@ -36,6 +37,7 @@ const queryClient = new QueryClient({
     },
   },
 });
+applyBootData(queryClient, readBoot());
 
 function Shell() {
   useQuery({

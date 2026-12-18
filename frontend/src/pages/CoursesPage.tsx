@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'motion/react';
 import { Plus, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { prefetchTeacherPage } from '../lib/boot';
 import { usePageMeta } from '../lib/pageMeta';
 import { gpaColor, gpaNum, scaleColor } from '../lib/colorScale';
 import { useTheme } from '../lib/theme';
@@ -21,6 +22,7 @@ export default function CoursesPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { dark } = useTheme();
+  const qc = useQueryClient();
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const selectedCourse = (paramName || searchParams.get('course') || '').trim();
@@ -377,7 +379,17 @@ export default function CoursesPage() {
                   const gpaStd = gpaParts.slice(1).join(' ');
 
                   return (
-                    <Link className="gpa-row" to={targetHref} key={`${row.teacher}-${idx}`}>
+                    <Link
+                      className="gpa-row"
+                      to={targetHref}
+                      key={`${row.teacher}-${idx}`}
+                      onMouseEnter={() => {
+                        if (row.tid) prefetchTeacherPage(qc, row.tid);
+                      }}
+                      onFocus={() => {
+                        if (row.tid) prefetchTeacherPage(qc, row.tid);
+                      }}
+                    >
                       <span className={`rank-num ${idx < 3 ? 'top' : ''}`}>{idx + 1}</span>
 
                       <div className="gpa-row-info">
