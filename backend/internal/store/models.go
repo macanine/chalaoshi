@@ -1,0 +1,248 @@
+package store
+
+import "time"
+
+// --- V1 Backward-Compatible Types (exact JSON contract of lib/types.ts) ---
+
+type TeacherHit struct {
+	TID     string `json:"tid"`
+	Name    string `json:"name"`
+	College string `json:"college"`
+	Score   string `json:"score"`
+	// V2 extra fields (omitted in V1 endpoints or harmlessly ignored by V1 clients)
+	Title        string   `json:"title,omitempty"`
+	NamePinyin   string   `json:"namePinyin,omitempty"`
+	RatingCount  int      `json:"ratingCount,omitempty"`
+	CommentCount int      `json:"commentCount,omitempty"`
+	RollCallRate string   `json:"rollCallRate,omitempty"`
+	TopCourses   []string `json:"topCourses,omitempty"`
+	Source       string   `json:"source,omitempty"`
+}
+
+type CourseGPA struct {
+	Name        string   `json:"name"`
+	GPA         string   `json:"gpa"`
+	Count       string   `json:"count"`
+	GPAMean     *float64 `json:"gpaMean,omitempty"`
+	GPAStd      *float64 `json:"gpaStd,omitempty"`
+	SampleCount int      `json:"sampleCount,omitempty"`
+	Source      string   `json:"source,omitempty"`
+}
+
+type TeacherDetailV1 struct {
+	TID          string      `json:"tid"`
+	Name         string      `json:"name"`
+	College      string      `json:"college"`
+	Score        string      `json:"score"`
+	RatingCount  string      `json:"ratingCount"`
+	RollCallRate string      `json:"rollCallRate"`
+	CommentCount string      `json:"commentCount"`
+	Courses      []CourseGPA `json:"courses"`
+}
+
+type CommentV1 struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Likes   int    `json:"likes"`
+	Date    string `json:"date"`
+}
+
+type GPARowV1 struct {
+	Teacher string `json:"teacher"`
+	GPA     string `json:"gpa"`
+	Count   string `json:"count"`
+}
+
+type RecentTeacher struct {
+	TID     string `json:"tid,omitempty"`
+	Name    string `json:"name"`
+	College string `json:"college,omitempty"`
+}
+
+type RecentCourse struct {
+	Course string `json:"course"`
+}
+
+type RecentQueries struct {
+	Teachers []RecentTeacher `json:"teachers"`
+	Courses  []RecentCourse  `json:"courses"`
+}
+
+// --- V2 Rich Types ---
+
+type ScoreBucket struct {
+	Score int `json:"score"`
+	Count int `json:"count"`
+}
+
+type ViewerRating struct {
+	Score    *int `json:"score"`
+	RollCall int  `json:"rollCall"` // -1 no, 0 unset, 1 yes
+}
+
+type TeacherBreakdown struct {
+	UpstreamScore        *float64 `json:"upstreamScore"`
+	UpstreamRatingCount  int      `json:"upstreamRatingCount"`
+	UpstreamRollCallRate *float64 `json:"upstreamRollCallRate"`
+	UpstreamCommentCount int      `json:"upstreamCommentCount"`
+	LocalScore           *float64 `json:"localScore"`
+	LocalRatingCount     int      `json:"localRatingCount"`
+	LocalRollCallYes     int      `json:"localRollCallYes"`
+	LocalRollCallNo      int      `json:"localRollCallNo"`
+	LocalCommentCount    int      `json:"localCommentCount"`
+}
+
+type TeacherProfileUpdate struct {
+	College       *string `json:"college"`
+	Title         *string `json:"title"`
+	Department    *string `json:"department"`
+	Email         *string `json:"email"`
+	Office        *string `json:"office"`
+	ResearchAreas *string `json:"researchAreas"`
+	Bio           *string `json:"bio"`
+}
+
+type CreateTeacherInput struct {
+	Name          string   `json:"name"`
+	College       string   `json:"college"`
+	Title         string   `json:"title"`
+	Department    string   `json:"department"`
+	Email         string   `json:"email"`
+	Office        string   `json:"office"`
+	ResearchAreas string   `json:"researchAreas"`
+	Bio           string   `json:"bio"`
+	CourseName    string   `json:"courseName"`
+	Courses       []string `json:"courses"`
+}
+
+type TeacherDetailV2 struct {
+	TID               string           `json:"tid"`
+	Name              string           `json:"name"`
+	NamePinyin        string           `json:"namePinyin"`
+	College           string           `json:"college"`
+	Title             string           `json:"title"`
+	Department        string           `json:"department"`
+	Email             string           `json:"email"`
+	Office            string           `json:"office"`
+	ResearchAreas     string           `json:"researchAreas"`
+	Bio               string           `json:"bio"`
+	Source            string           `json:"source"`
+	Score             string           `json:"score"`
+	ScoreNum          *float64         `json:"scoreNum"`
+	RatingCount       int              `json:"ratingCount"`
+	RollCallRate      string           `json:"rollCallRate"`
+	RollCallRateNum   *float64         `json:"rollCallRateNum"`
+	CommentCount      int              `json:"commentCount"`
+	ViewCount         int64            `json:"viewCount"`
+	LastSyncedAt      *time.Time       `json:"lastSyncedAt"`
+	DetailSynced      bool             `json:"detailSynced"`
+	CommentsSynced    bool             `json:"commentsSynced"`
+	Courses           []CourseGPA      `json:"courses"`
+	Breakdown         TeacherBreakdown `json:"breakdown"`
+	ScoreDistribution []ScoreBucket    `json:"scoreDistribution"`
+	TopTags           []TagCount       `json:"topTags"`
+	ViewerRating      *ViewerRating    `json:"viewerRating,omitempty"`
+}
+
+type TagCount struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+type CommentV2 struct {
+	ID         int64    `json:"id"`
+	TID        string   `json:"tid"`
+	Source     string   `json:"source"`
+	CourseName string   `json:"courseName,omitempty"`
+	Content    string   `json:"content"`
+	Tags       []string `json:"tags"`
+	Likes      int      `json:"likes"`
+	Dislikes   int      `json:"dislikes"`
+	NetVotes   int      `json:"netVotes"`
+	Date       string   `json:"date"`
+	ViewerVote int      `json:"viewerVote"` // -1, 0, 1
+}
+
+type CourseHit struct {
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Code         string   `json:"code,omitempty"`
+	College      string   `json:"college,omitempty"`
+	TeacherCount int      `json:"teacherCount"`
+	AvgGPA       *float64 `json:"avgGpa,omitempty"`
+	Source       string   `json:"source"`
+}
+
+type CourseTeacherRow struct {
+	TeacherName  string   `json:"teacher"`
+	TID          string   `json:"tid,omitempty"`
+	College      string   `json:"college,omitempty"`
+	Score        string   `json:"score"`
+	ScoreNum     *float64 `json:"scoreNum,omitempty"`
+	RollCallRate string   `json:"rollCallRate"`
+	CommentCount int      `json:"commentCount"`
+	GPA          string   `json:"gpa"`
+	GPAMean      *float64 `json:"gpaMean,omitempty"`
+	GPAStd       *float64 `json:"gpaStd,omitempty"`
+	Count        string   `json:"count"`
+	SampleCount  int      `json:"sampleCount"`
+	Source       string   `json:"source"`
+}
+
+type CollegeStat struct {
+	Name         string `json:"name"`
+	TeacherCount int    `json:"teacherCount"`
+}
+
+type SiteStats struct {
+	Teachers int64 `json:"teachers"`
+	Courses  int64 `json:"courses"`
+	Comments int64 `json:"comments"`
+	Ratings  int64 `json:"ratings"`
+}
+
+type Announcement struct {
+	ID        int64     `json:"id"`
+	Level     string    `json:"level"` // info | update | notice
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	LinkURL   string    `json:"linkUrl,omitempty"`
+	Pinned    bool      `json:"pinned"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type SuggestResult struct {
+	Teachers []TeacherHit `json:"teachers"`
+	Courses  []CourseHit  `json:"courses"`
+	Colleges []string     `json:"colleges"`
+}
+
+type DiscoverResult struct {
+	TopRated      []TeacherHit  `json:"topRated"`
+	MostCommented []TeacherHit  `json:"mostCommented"`
+	RecentActive  []TeacherHit  `json:"recentActive"`
+	HotCourses    []CourseHit   `json:"hotCourses"`
+	Colleges      []CollegeStat `json:"colleges"`
+	Stats         SiteStats     `json:"stats"`
+}
+
+type CommentFilter struct {
+	TID        int64
+	Sort       string // time | rate
+	Source     string // all | local | upstream
+	CourseName string
+	Query      string
+	Tag        string
+	Limit      int
+	Offset     int
+	ViewerHash string
+}
+
+type SearchFilter struct {
+	Query    string
+	College  string
+	Sort     string // relevance | score_desc | score_asc | comments_desc | ratings_desc
+	MinScore float64
+	Limit    int
+	Offset   int
+}
