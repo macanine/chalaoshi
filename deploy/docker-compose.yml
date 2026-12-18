@@ -1,0 +1,178 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_DB: ${POSTGRES_DB:-chalaoshi}
+      POSTGRES_USER: ${POSTGRES_USER:-chalaoshi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env 中设置强密码 POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - max_connections=120
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - log_min_duration_statement=1000
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chalaoshi} -d ${POSTGRES_DB:-chalaoshi}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save "" --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save ""
+        fi
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'if [ -n "$$REDIS_PASSWORD" ]; then redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi'
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: chalaoshi-pro:latest
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-chalaoshi}@postgres:5432/${POSTGRES_DB:-chalaoshi}?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      # 隐藏运营管理台 (/_ops) 口令 — 生产环境务必设置高强度随机密码
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 deploy/.env 中设置强口令 ADMIN_PASSWORD}
+      # 匿名投票 / 访客哈希盐 — 生产环境务必随机生成
+      VOTER_HASH_SALT: ${VOTER_HASH_SALT:?请在 deploy/.env 中设置随机盐 VOTER_HASH_SALT}
+      # 浙大教育网 / 校园网写入校验
+      ZJU_IP_ONLY_WRITE: ${ZJU_IP_ONLY_WRITE:-true}
+      ZJU_ALLOWED_CIDRS: ${ZJU_ALLOWED_CIDRS:-}
+      ALLOW_LOOPBACK_WRITE: ${ALLOW_LOOPBACK_WRITE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      # Cloudflare Turnstile（可选，推荐生产开启）
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      # 上游源站与静默增量同步
+      CHALAOSHI_WEB_BASE: ${CHALAOSHI_WEB_BASE:-https://chalaoshi.de,https://dahua309.uk,https://c.1.2.0.c.f.f.0.7.0.0.6.2.ip6.arpa,https://chalaoshi.f.c.9.0.9.1.0.0.0.7.4.0.1.0.0.2.ip6.arpa}
+      CHALAOSHI_API_BASE: ${CHALAOSHI_API_BASE:-https://api.chalaoshi.de,https://api.dahua309.uk}
+      CHALAOSHI_FALLBACK: ${CHALAOSHI_FALLBACK:-}
+      # Cloudflare Workers 上游反代（推荐：绕开 chalaoshi.de 国内直连被重置的问题）
+      CHALAOSHI_WORKER_BASE: ${CHALAOSHI_WORKER_BASE:-}
+      CHALAOSHI_WORKER_TOKEN: ${CHALAOSHI_WORKER_TOKEN:-}
+      CHALAOSHI_TIMEOUT_MS: ${CHALAOSHI_TIMEOUT_MS:-8000}
+      FAILOVER_COOLDOWN_MS: ${FAILOVER_COOLDOWN_MS:-60000}
+      # 上游 DNS：多 DoH 交叉校验防污染 + 后台保活 + TLS 证书验证 + Cloudflare 优选 IP
+      UPSTREAM_DNS_PROVIDERS: ${UPSTREAM_DNS_PROVIDERS:-https://dns.alidns.com/resolve,https://doh.pub/dns-query,https://cloudflare-dns.com/dns-query,https://dns.google/resolve}
+      UPSTREAM_DNS_REFRESH_MS: ${UPSTREAM_DNS_REFRESH_MS:-300000}
+      UPSTREAM_DNS_HEALTH_MS: ${UPSTREAM_DNS_HEALTH_MS:-120000}
+      UPSTREAM_DNS_TIMEOUT_MS: ${UPSTREAM_DNS_TIMEOUT_MS:-1800}
+      UPSTREAM_DNS_FAMILY: ${UPSTREAM_DNS_FAMILY:-ipv4}
+      UPSTREAM_DNS_PROVIDER_COOLDOWN_MS: ${UPSTREAM_DNS_PROVIDER_COOLDOWN_MS:-120000}
+      UPSTREAM_PREFERRED_IPS: ${UPSTREAM_PREFERRED_IPS:-104.16.1.1,104.16.80.1,104.17.0.1}
+      UPSTREAM_SYNC_ENABLED: ${UPSTREAM_SYNC_ENABLED:-true}
+      SYNC_STALE_HOURS: ${SYNC_STALE_HOURS:-168}
+      SYNC_WORKERS: ${SYNC_WORKERS:-4}
+      # 限流策略（单 IP / 分钟）
+      RATE_LIMIT_READ_PER_MIN: ${RATE_LIMIT_READ_PER_MIN:-240}
+      RATE_LIMIT_WRITE_PER_MIN: ${RATE_LIMIT_WRITE_PER_MIN:-20}
+      STATIC_DIR: /app/web
+      SITE_URL: ${SITE_URL:-https://${DOMAIN:-chalaoshi.example.com}}
+      SKILLS_DIR: /app/skills
+    ports:
+      - "${APP_BIND_IP:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 4s
+      start_period: 10s
+      retries: 3
+
+  # 可选：自动 HTTPS + HTTP/3 + zstd/gzip 反向代理（使用 --profile https 启动）
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:-chalaoshi.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # 可选：一次性源站全量 / 增量抓取器（使用 docker compose --profile seed run --rm seeder）
+  seeder:
+    image: chalaoshi-pro:latest
+    profiles: ["seed"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: postgres://${POSTGRES_USER:-chalaoshi}@postgres:5432/${POSTGRES_DB:-chalaoshi}?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      CHALAOSHI_WEB_BASE: ${CHALAOSHI_WEB_BASE:-https://chalaoshi.de,https://dahua309.uk,https://c.1.2.0.c.f.f.0.7.0.0.6.2.ip6.arpa,https://chalaoshi.f.c.9.0.9.1.0.0.0.7.4.0.1.0.0.2.ip6.arpa}
+      CHALAOSHI_API_BASE: ${CHALAOSHI_API_BASE:-https://api.chalaoshi.de,https://api.dahua309.uk}
+      CHALAOSHI_FALLBACK: ${CHALAOSHI_FALLBACK:-}
+      CHALAOSHI_WORKER_BASE: ${CHALAOSHI_WORKER_BASE:-}
+      CHALAOSHI_WORKER_TOKEN: ${CHALAOSHI_WORKER_TOKEN:-}
+      CHALAOSHI_TIMEOUT_MS: ${CHALAOSHI_TIMEOUT_MS:-10000}
+      UPSTREAM_DNS_PROVIDERS: ${UPSTREAM_DNS_PROVIDERS:-https://dns.alidns.com/resolve,https://doh.pub/dns-query,https://cloudflare-dns.com/dns-query,https://dns.google/resolve}
+      UPSTREAM_DNS_REFRESH_MS: ${UPSTREAM_DNS_REFRESH_MS:-300000}
+      UPSTREAM_DNS_HEALTH_MS: ${UPSTREAM_DNS_HEALTH_MS:-120000}
+      UPSTREAM_DNS_TIMEOUT_MS: ${UPSTREAM_DNS_TIMEOUT_MS:-1800}
+      UPSTREAM_DNS_FAMILY: ${UPSTREAM_DNS_FAMILY:-ipv4}
+      UPSTREAM_DNS_PROVIDER_COOLDOWN_MS: ${UPSTREAM_DNS_PROVIDER_COOLDOWN_MS:-120000}
+      UPSTREAM_PREFERRED_IPS: ${UPSTREAM_PREFERRED_IPS:-104.16.1.1,104.16.80.1,104.17.0.1}
+    entrypoint: ["chalaoshi-seed"]
+    command: ["-start-tid", "1", "-end-tid", "11200", "-workers", "6", "-rps", "4.5"]
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

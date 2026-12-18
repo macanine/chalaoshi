@@ -6,6 +6,15 @@
 
 本文件适用于仓库内的全部修改。修改前先读相关实现；不要基于文件名、旧文档或页面外观猜测运行行为。
 
+## V2 架构（2026-12 起主线）
+
+项目主线已切换为「独立 Go 后端 + Vite/React 前端」，生产部署在阿里云杭州（systemd + 宿主 Nginx + 宿主 PostgreSQL 15）；旧的 Next.js 应用（`app/`、`components/`、`lib/`）仅保留用于 Vercel / Cloudflare Workers 兼容部署。以下「技术边界」及之后各节默认描述旧 Next.js 应用；修改 `backend/`、`frontend/`、`deploy/` 时以本段为准：
+
+- `backend/`：Go 1.24 + pgx + PostgreSQL（需 `pg_trgm`）。含上游多活客户端（`internal/upstream`：多 DoH 投票防污染、TLS 校验、Cloudflare 优选 IP）、静默增量同步（`internal/syncer`）、64 分片内存缓存 + 可选 Redis L2（`internal/cache`）、隐藏运营后台 `/_ops`、校园网 IP 写门禁（`internal/security/zju_ip.go`）。
+- `frontend/`：Vite 6 + React 19 + React Router + TanStack Query 纯客户端 SPA，构建产物 `frontend/dist` 由 Go 直接托管。
+- `deploy/`：多阶段 Dockerfile、`docker-compose.yml`（PostgreSQL 17 + Redis 7 + 可选 Caddy）、`cloudflare-upstream/` Workers 上游反代；部署手册见 `deploy/README.md`。
+- 验证命令：后端 `cd backend && gofmt -l . && go vet ./... && go test -race ./...`；前端 `cd frontend && corepack pnpm exec tsc --noEmit && corepack pnpm build`。
+
 ## 技术边界
 
 - Next.js 15 App Router、React 19、TypeScript，运行时不引入第三方依赖。
@@ -49,6 +58,9 @@ lib/
   colorScale.ts           评分/绩点动态色阶（读 CSS tokens）
   env.ts                  环境变量读取（空白一律回退默认值）
   params.ts               页面 searchParams 归一化（数组 → 首值）
+  prefetch.ts             意图预取（悬停/聚焦/按下），结果写入 clientCache
+  prefetchKeys.ts         预取 URL → clientCache 键的映射
+  useHoverPrefetch.ts     把预取挂到 next/link 上的客户端钩子
   types.ts                API 结构类型
   apiEndpoints.ts         /api 与 /docs 共用的端点清单
 ```
@@ -89,6 +101,8 @@ lib/
 3. 搜索必须保留 300ms 防抖、中文输入法 composition 保护、客户端缓存和旧请求取消/序列防护。清空或改词后不得显示过期结果。
 4. 详情页与搜索页的离开/新请求必须取消未完成的浏览器请求，避免过期状态回写。
 5. 评论必须使用显式页码分页，每页 20 条，提供页码、上一页和下一页；禁止无限滚动与 `IntersectionObserver` 自动加载。两种排序的各页分别缓存；首次加载后后台预取另一种排序的第一页；同一排序和页码请求单飞；切换排序或页码时保留已显示评论，不能整块闪烁。老师 `tid` 改变时评论状态必须重置。
+6. 给 `next/link` 挂 DOM 事件时必须用 `lib/useHoverPrefetch.ts`（对象 ref + effect），禁止写 `<Link ref={(el) => …}>`：`next/link` 是 `forwardRef` 组件，ref 会被 `forwardRef` 吞掉，既不会透传到 `restProps`（回调永远拿不到元素，功能静默失效），React 19 的类型又把它声明成合法写法，`tsc` 查不出来。
+7. 预取必须写入 `clientCache`（而不只是靠浏览器 HTTP 缓存），并让消费组件用惰性 `useState` 初值读缓存，否则命中预取的页面仍会先渲染一帧骨架屏。新增预取 URL 时同步更新 `lib/prefetchKeys.ts`。
 
 ### 设计与可访问性
 

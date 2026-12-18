@@ -7,6 +7,16 @@
 - **前端**：响应式 UI、明暗双主题、PWA（可添加到主屏）
 - **接口**：所有 API 返回 JSON、带 CORS，内置内存缓存与滑动窗口限流
 
+## V2：独立 Go 后端 + 新前端
+
+2026-12 起仓库主线为「Go 独立后端 + Vite/React 前端」，旧的 Next.js 应用仅保留 Vercel / Cloudflare Workers 兼容部署：
+
+- `backend/`：Go 1.24 + PostgreSQL，本地持久化全量老师/课程/评论/绩点数据，内置上游多活（多 DoH 防污染、TLS 校验、CF 优选 IP）、增量同步、分片缓存 + 可选 Redis、隐藏运营后台 `/_ops` 与校园网 IP 写门禁。
+- `frontend/`：Vite 6 + React 19 SPA，构建产物 `frontend/dist` 由 Go 后端直接托管。
+- `deploy/`：Docker Compose 生产部署、`cloudflare-upstream/` Workers 上游反代，详见 `deploy/README.md`。
+
+本地开发：`cd backend && DATABASE_URL=postgres://localhost:5432/chalaoshi?sslmode=disable STATIC_DIR=../frontend/dist SKILLS_DIR=../public/skills go run ./cmd/server`（先在 `frontend/` 执行 `corepack pnpm build`）。
+
 ## 快速开始
 
 ```bash

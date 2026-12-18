@@ -4,9 +4,13 @@ out/
 build/
 *.tsbuildinfo
 .env*.local
+deploy/.env
 .DS_Store
 .open-next/
 .wrangler/
 .dev.vars
 worker-configuration.d.ts
 cloudflare-env.d.ts
+backend/bin/
+backend/*.log
+frontend/dist/

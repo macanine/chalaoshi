@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chalaoshi-upstream",
+  "main": "src/index.mjs",
+  "compatibility_date": "2024-12-30",
+  "workers_dev": true,
+  "vars": {
+    "ORIGIN_WEB": "https://chalaoshi.de",
+    "ORIGIN_WEB_FALLBACKS": "https://dahua309.uk",
+    "ORIGIN_API": "https://api.chalaoshi.de",
+    "ORIGIN_API_FALLBACKS": "https://api.dahua309.uk",
+    "ORIGIN_TIMEOUT_MS": "8000",
+    "FALLBACK_ON_404": "false"
+  }
+}
