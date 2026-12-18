@@ -235,6 +235,12 @@ export default function TeacherDetailPage() {
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) qc.setQueryData(commentsKey, ctx.prev);
+      if (_err instanceof ApiError && _err.code === 'zju_campus_ip_required') {
+        void qc.invalidateQueries({ queryKey: ['config'] });
+        showToast(_err.message, 'warn');
+      } else {
+        showToast(_err instanceof ApiError ? _err.message : '操作失败，请稍后重试', 'warn');
+      }
     },
     onSuccess: (res) => {
       qc.setQueryData(commentsKey, (cur: typeof commentsData) => {
@@ -1007,7 +1013,12 @@ export default function TeacherDetailPage() {
                           try {
                             await api.reportComment(c.id);
                             showToast('已提交反馈', 'ok');
-                          } catch {}
+                          } catch (err) {
+                            if (err instanceof ApiError && err.code === 'zju_campus_ip_required') {
+                              void qc.invalidateQueries({ queryKey: ['config'] });
+                            }
+                            showToast(err instanceof ApiError ? err.message : '操作失败，请稍后重试', 'warn');
+                          }
                         }}
                       >
                         <Flag size={11.5} /> 举报

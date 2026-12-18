@@ -19,6 +19,8 @@ var DefaultZJUCIDRs = []string{
 	"202.107.198.0/24",
 	// ZJU CERNET2 IPv6 core allocation (route6: 2001:da8:e000::/40)
 	"2001:da8:e000::/40",
+	// ZJU campus Wi-Fi (WPA2-Enterprise, 10.196.0.0/16) China Mobile NAT egress
+	"39.174.132.0/24",
 	// ZJU campus internal LAN (e.g. ZJUWLAN / wired 10.x.x.x when deployed inside campus)
 	"10.0.0.0/8",
 }
