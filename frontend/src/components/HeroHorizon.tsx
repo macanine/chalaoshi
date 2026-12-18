@@ -1,0 +1,73 @@
+import { ChevronsDown } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+
+export default function HeroHorizon({ label }: { label: string }) {
+  const reduceMotion = useReducedMotion();
+
+  return (
+    <div className="hero-horizon">
+      <svg
+        className="hero-horizon-svg"
+        viewBox="0 0 1440 84"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="horizonFadePrimary" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
+            <stop offset="18%" stopColor="currentColor" stopOpacity="0.16" />
+            <stop offset="50%" stopColor="currentColor" stopOpacity="0.34" />
+            <stop offset="82%" stopColor="currentColor" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="horizonFadeSoft" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
+            <stop offset="25%" stopColor="currentColor" stopOpacity="0.09" />
+            <stop offset="50%" stopColor="currentColor" stopOpacity="0.18" />
+            <stop offset="75%" stopColor="currentColor" stopOpacity="0.09" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="horizonGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0.055" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path
+          className="horizon-wave-fill"
+          d="M0,44 C360,12 1080,12 1440,44 L1440,84 L0,84 Z"
+          fill="url(#horizonGlow)"
+        />
+        <path
+          className="horizon-wave-line horizon-wave-1"
+          d="M0,48 C360,14 1080,14 1440,48"
+          fill="none"
+          stroke="url(#horizonFadePrimary)"
+          strokeWidth="1"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          className="horizon-wave-line horizon-wave-2"
+          d="M0,58 C390,26 1050,26 1440,58"
+          fill="none"
+          stroke="url(#horizonFadeSoft)"
+          strokeWidth="1"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      <motion.a
+        href="#discover"
+        className="discover-pull-bar"
+        initial={reduceMotion ? false : { opacity: 0, y: 5 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.44, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('discover')?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth' });
+        }}
+      >
+        {label}
+        <ChevronsDown size={14} className="discover-pull-chevron" aria-hidden="true" />
+      </motion.a>
+    </div>
+  );
+}

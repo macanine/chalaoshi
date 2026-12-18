@@ -1,0 +1,438 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'motion/react';
+import { Plus, Search, X } from 'lucide-react';
+import { api } from '../lib/api';
+import { usePageMeta } from '../lib/pageMeta';
+import { gpaColor, gpaNum, scaleColor } from '../lib/colorScale';
+import { useTheme } from '../lib/theme';
+import { HeroBrandLockup } from '../components/BrandMark';
+import CourseGrid from '../components/CourseGrid';
+import HeroHorizon from '../components/HeroHorizon';
+import HighlightText from '../components/HighlightText';
+import ScoreBadge from '../components/ScoreBadge';
+import AddEntityModal from '../components/AddEntityModal';
+
+type RowSort = 'gpa' | 'score' | 'count';
+
+export default function CoursesPage() {
+  const { name: paramName } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { dark } = useTheme();
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const selectedCourse = (paramName || searchParams.get('course') || '').trim();
+  usePageMeta(
+    selectedCourse ? `${selectedCourse} 课程绩点与任课教师 · 浙江大学 · 查老师 Pro` : '浙江大学课程绩点查询 · 查老师 Pro',
+    selectedCourse ? `查看浙江大学《${selectedCourse}》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。` : '按课程查询浙大不同任课教师的历史平均绩点、标准差和样本量，结合匿名评价辅助选课。'
+  );
+  const [query, setQuery] = useState(selectedCourse);
+  const [debounced, setDebounced] = useState(selectedCourse);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [rowSort, setRowSort] = useState<RowSort>('gpa');
+  const [addModalOpen, setAddModalOpen] = useState(false);
+
+  const rawX = useMotionValue(50);
+  const rawY = useMotionValue(42);
+  const smoothX = useSpring(rawX, { stiffness: 90, damping: 26, mass: 0.8 });
+  const smoothY = useSpring(rawY, { stiffness: 90, damping: 26, mass: 0.8 });
+  const spotlightBg = useMotionTemplate`radial-gradient(540px circle at ${smoothX}% ${smoothY}%, var(--accent-soft), transparent 72%)`;
+
+  useEffect(() => {
+    setQuery(selectedCourse);
+    setDebounced(selectedCourse);
+    setDropdownOpen(false);
+    setActiveIdx(-1);
+  }, [selectedCourse]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebounced(query.trim());
+      setActiveIdx(-1);
+    }, 150);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const { data: recent } = useQuery({
+    queryKey: ['recent'],
+    queryFn: api.getRecent,
+    staleTime: 30 * 1000,
+  });
+
+  const { data: suggestCourses, isFetching: suggestLoading } = useQuery({
+    queryKey: ['courses-suggest', debounced],
+    queryFn: () => api.listCourses(debounced, 10),
+    enabled: dropdownOpen && debounced.length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: 60 * 1000,
+  });
+
+  const courseSuggestList = suggestCourses?.courses ?? [];
+
+  function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (!dropdownOpen || !debounced) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setDropdownOpen(false);
+      setActiveIdx(-1);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (courseSuggestList.length > 0) {
+        setActiveIdx((i) => (i + 1) % courseSuggestList.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (courseSuggestList.length > 0) {
+        setActiveIdx((i) => (i <= 0 ? courseSuggestList.length - 1 : i - 1));
+      }
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      if (courseSuggestList.length > 0) setActiveIdx(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      if (courseSuggestList.length > 0) setActiveIdx(courseSuggestList.length - 1);
+    } else if (e.key === 'Enter' && activeIdx >= 0 && courseSuggestList[activeIdx]) {
+      e.preventDefault();
+      setDropdownOpen(false);
+      navigate(`/course/${encodeURIComponent(courseSuggestList[activeIdx].name)}`);
+    }
+  }
+
+  const { data: courseList } = useQuery({
+    queryKey: ['courses-list', ''],
+    queryFn: () => api.listCourses('', 36),
+    enabled: !selectedCourse,
+    staleTime: 60 * 1000,
+  });
+
+  const { data: detail, isLoading: detailLoading } = useQuery({
+    queryKey: ['course', selectedCourse],
+    queryFn: () => api.getCourseDetail(selectedCourse),
+    enabled: Boolean(selectedCourse),
+    staleTime: 60 * 1000,
+  });
+
+  const sortedRows = (() => {
+    if (!detail?.rows) return [];
+    return [...detail.rows].sort((a, b) => {
+      if (rowSort === 'score') return (b.scoreNum ?? -1) - (a.scoreNum ?? -1);
+      if (rowSort === 'count') return b.sampleCount - a.sampleCount;
+      return gpaNum(b.gpa) - gpaNum(a.gpa);
+    });
+  })();
+
+  const gpaNums = sortedRows.map((r) => gpaNum(r.gpa)).filter((n) => n >= 0);
+  const minG = gpaNums.length ? Math.min(...gpaNums) : 0;
+  const maxG = gpaNums.length ? Math.max(...gpaNums) : 0;
+  const rangeG = maxG - minG;
+
+  function onHeroPointerMove(e: React.PointerEvent<HTMLElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    rawX.set(((e.clientX - rect.left) / rect.width) * 100);
+    rawY.set(((e.clientY - rect.top) / rect.height) * 100);
+  }
+
+  return (
+    <div className="home-root">
+      <section
+        className={`hero-stage ${selectedCourse ? 'hero-compact' : 'hero-landing'}`}
+        onPointerMove={!selectedCourse ? onHeroPointerMove : undefined}
+      >
+        {!selectedCourse && (
+          <motion.div className="hero-spotlight" style={{ background: spotlightBg }} aria-hidden="true" />
+        )}
+        <div className="container hero-content">
+          {!selectedCourse && <HeroBrandLockup title="查绩点" />}
+
+          <motion.div
+            className="super-search-wrap"
+            ref={wrapRef}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDropdownOpen(false);
+              }
+            }}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.42, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <form
+              className="super-search-box"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (activeIdx >= 0 && courseSuggestList[activeIdx]) {
+                  setDropdownOpen(false);
+                  navigate(`/course/${encodeURIComponent(courseSuggestList[activeIdx].name)}`);
+                  return;
+                }
+                setDropdownOpen(false);
+                if (query.trim()) navigate(`/course/${encodeURIComponent(query.trim())}`);
+              }}
+            >
+              <Search size={18} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
+              <input
+                className="super-search-input"
+                type="search"
+                value={query}
+                onFocus={() => setDropdownOpen(true)}
+                onKeyDown={onInputKeyDown}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setDropdownOpen(true);
+                }}
+                placeholder="搜课程，如微积分…"
+                aria-label="搜索课程绩点"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="清除搜索"
+                  style={{ width: 30, height: 30, border: 'none', background: 'transparent' }}
+                  onClick={() => {
+                    setQuery('');
+                    setDebounced('');
+                    setDropdownOpen(false);
+                    setActiveIdx(-1);
+                    navigate('/course');
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              )}
+              <button type="submit" className="btn btn-primary search-submit-btn">
+                查绩点
+              </button>
+            </form>
+
+            <AnimatePresence>
+              {dropdownOpen && debounced && (
+                <motion.div
+                  className="search-dropdown"
+                  role="listbox"
+                  style={{ transformOrigin: 'top center' }}
+                  initial={{ opacity: 0, y: -6, scale: 0.986 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -5, scale: 0.988 }}
+                  transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  {suggestLoading && courseSuggestList.length === 0 ? (
+                    <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      {[0, 1, 2].map((i) => (
+                        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div className="skeleton" style={{ width: 150, height: 14 }} />
+                          <div className="skeleton" style={{ width: 64, height: 14 }} />
+                        </div>
+                      ))}
+                    </div>
+                  ) : courseSuggestList.length > 0 ? (
+                    <>
+                      <div className="search-dropdown-body">
+                        <div className="dropdown-group-label">匹配课程</div>
+                        {courseSuggestList.map((c, idx) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === activeIdx}
+                            className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
+                            onMouseEnter={() => setActiveIdx(idx)}
+                            onClick={() => {
+                              setDropdownOpen(false);
+                              navigate(`/course/${encodeURIComponent(c.name)}`);
+                            }}
+                          >
+                            <div className="dropdown-item-title" style={{ minWidth: 0 }}>
+                              <HighlightText text={c.name} query={debounced} />
+                            </div>
+                            <span className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              {idx === activeIdx && <span className="dropdown-enter-kbd">↵</span>}
+                              {c.teacherCount} 师{c.avgGpa ? ` · ${c.avgGpa.toFixed(2)}` : ''}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="search-dropdown-foot">
+                        <span>↑↓ 选择 · Enter 直达</span>
+                        <span>共匹配 {courseSuggestList.length} 门课程</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ padding: '16px 12px', textAlign: 'center', fontSize: 13, color: 'var(--ink-muted)' }}>
+                      按回车直接查询「{debounced}」绩点
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+
+          {!selectedCourse && recent && recent.courses.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.42, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+              className="recent-strip"
+            >
+              <span className="recent-strip-label">热门课程</span>
+              {recent.courses.slice(0, 6).map((item, idx) => (
+                <Link
+                  key={`${item.course}-${idx}`}
+                  to={`/course/${encodeURIComponent(item.course)}`}
+                  className="chip"
+                  style={{ height: 28, padding: '0 11px', fontSize: 12 }}
+                >
+                  {item.course}
+                </Link>
+              ))}
+            </motion.div>
+          )}
+        </div>
+        {!selectedCourse && <HeroHorizon label="探索热门课程绩点" />}
+      </section>
+
+      {selectedCourse ? (
+        <section className="container">
+          <div className="panel" style={{ marginTop: 8 }}>
+            <div className="course-detail-head">
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                <h1 className="section-title" style={{ fontSize: 18 }}>
+                  {selectedCourse}
+                </h1>
+                <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  {sortedRows.length} 位老师
+                </span>
+              </div>
+
+              <div className="course-detail-controls">
+                <div className="discover-tabs-pill compact-tabs">
+                  {(
+                    [
+                      { id: 'gpa', label: '均绩' },
+                      { id: 'score', label: '评分' },
+                      { id: 'count', label: '样本' },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={`nav-pill ${rowSort === s.id ? 'active' : ''}`}
+                      aria-pressed={rowSort === s.id}
+                      onClick={() => setRowSort(s.id)}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAddModalOpen(true)}>
+                  <Plus size={13.5} /> 上报绩点
+                </button>
+              </div>
+            </div>
+
+            {detailLoading ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="skeleton" style={{ height: 54, borderRadius: 12 }} />
+                ))}
+              </div>
+            ) : sortedRows.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '36px 16px' }}>
+                <p style={{ margin: '0 0 14px', color: 'var(--ink-muted)' }}>暂无绩点记录。</p>
+                <button type="button" className="btn btn-accent" onClick={() => setAddModalOpen(true)}>
+                  <Plus size={15} /> 上报首个绩点
+                </button>
+              </div>
+            ) : (
+              <div className="gpa-list">
+                {sortedRows.map((row, idx) => {
+                  const gVal = gpaNum(row.gpa);
+                  const gColor =
+                    rangeG > 0 && gVal >= 0
+                      ? scaleColor((gVal - minG) / rangeG, dark)
+                      : gpaColor(row.gpa, dark);
+                  const targetHref = row.tid
+                    ? `/teacher/${row.tid}`
+                    : `/?q=${encodeURIComponent(row.teacher)}`;
+
+                  const gpaParts = (row.gpa || '').trim().split(/\s+/);
+                  const gpaMain = gpaParts[0] || '—';
+                  const gpaStd = gpaParts.slice(1).join(' ');
+
+                  return (
+                    <Link className="gpa-row" to={targetHref} key={`${row.teacher}-${idx}`}>
+                      <span className={`rank-num ${idx < 3 ? 'top' : ''}`}>{idx + 1}</span>
+
+                      <div className="gpa-row-info">
+                        <div className="gpa-row-title">
+                          <span className="gpa-row-teacher">{row.teacher}</span>
+                          {row.college && <span className="gpa-row-college">{row.college}</span>}
+                        </div>
+                        <div className="gpa-row-meta">
+                          <span className="tabular">{row.count ? `${row.count} 人` : '样本未知'}</span>
+                          {row.rollCallRate !== '数据不足' && <span>点名 {row.rollCallRate}</span>}
+                          {row.score !== 'N/A' && (
+                            <span className="gpa-row-mobile-score tabular">评分 {row.score}</span>
+                          )}
+                          {row.commentCount > 0 && (
+                            <span className="gpa-row-desktop-comments tabular">{row.commentCount} 评</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="gpa-row-score">
+                        {row.score !== 'N/A' && <ScoreBadge score={row.score} size="sm" />}
+                      </div>
+
+                      <div className="gpa-row-gpa">
+                        <div className="gpa-row-gpa-val tabular" style={{ color: gColor || 'var(--ink-muted)' }}>
+                          {gpaMain}
+                        </div>
+                        {gpaStd && <div className="gpa-row-gpa-std tabular">{gpaStd}</div>}
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <section id="discover" className="container discover-section">
+          <div className="section-header" style={{ marginBottom: 14 }}>
+            <h2 className="section-title">热门课程绩点</h2>
+            <button type="button" className="btn btn-ghost btn-sm discover-add" aria-label="新增课程或报绩点" onClick={() => setAddModalOpen(true)}>
+              <Plus size={16} /><span>新增课程 / 报绩点</span>
+            </button>
+          </div>
+
+          <CourseGrid courses={courseList?.courses ?? []} />
+        </section>
+      )}
+
+      <AddEntityModal
+        open={addModalOpen}
+        initialTab="course"
+        presetCourse={selectedCourse || undefined}
+        onClose={() => setAddModalOpen(false)}
+      />
+    </div>
+  );
+}
