@@ -116,7 +116,8 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 		return rep, err
 	}
 	var tUpdates []normUpdate
-	// Track unique match_key -> tid for safe teacher_courses linking below.
+	// Track existing tids and unique match_key -> tid for safe teacher_courses linking below.
+	existsTID := make(map[int64]bool)
 	mkToTID := make(map[string]int64)
 	mkCount := make(map[string]int)
 	for tRows.Next() {
@@ -126,6 +127,7 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 			tRows.Close()
 			return rep, err
 		}
+		existsTID[tid] = true
 		wantKey := normalize.TeacherMatchKey(name)
 		wantDsp := normalize.TeacherDisplayName(name)
 		if curKey != wantKey || curDsp != wantDsp {
@@ -176,6 +178,16 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 	if err != nil {
 		return rep, err
 	}
+	// Verified ZJU bilingual parenthesized names where upstream GPA table uses "English(中文)"
+	// while the teacher profile page uses only the Chinese name (or spaced English in parens).
+	// Each mapping was verified against official zju.edu.cn faculty pages.
+	verifiedBilingualTID := map[string]int64{
+		"chenji吉晨":         6994,  // 吉晨 · 信息与电子工程学院 (chen.ji@zju.edu.cn)
+		"leechoonghyun李忠贤": 8875,  // 李忠贤 · 信息与电子工程学院 (ChoongHyun Lee)
+		"leekang李康":        10696, // 李康（Kang Lee）· 心理与行为科学系
+		"lohpeisun罗佩珊":     4321,  // 罗佩珊 · 海洋学院 (psloh@zju.edu.cn)
+		"狄大卫daweidi":       5446,  // 狄大卫 · 光电科学与工程学院 (Dawei Di)
+	}
 	type tcLink struct {
 		id  int64
 		tid int64
@@ -188,7 +200,10 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 			uRows.Close()
 			return rep, err
 		}
-		if tid, ok := mkToTID[normalize.TeacherMatchKey(tName)]; ok {
+		mk := normalize.TeacherMatchKey(tName)
+		if tid, ok := mkToTID[mk]; ok {
+			links = append(links, tcLink{id: id, tid: tid})
+		} else if tid, ok := verifiedBilingualTID[mk]; ok && existsTID[tid] {
 			links = append(links, tcLink{id: id, tid: tid})
 		}
 	}
