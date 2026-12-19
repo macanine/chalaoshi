@@ -124,6 +124,9 @@ func computeEffective(
 // --- Upstream Persistence (Sync Write Paths) ---
 
 func (s *Store) UpsertTeacherHit(ctx context.Context, hit upstream.TeacherHit) error {
+	if isTeacherAlias(ctx, s.pool, hit.TID) {
+		return nil
+	}
 	py, ini := security.NamePinyin(hit.Name)
 	mk := normalize.TeacherMatchKey(hit.Name)
 	dsp := normalize.TeacherDisplayName(hit.Name)
@@ -151,6 +154,9 @@ func (s *Store) UpsertTeacherHit(ctx context.Context, hit upstream.TeacherHit) e
 }
 
 func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDetail) error {
+	if isTeacherAlias(ctx, s.pool, d.TID) {
+		return nil
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err

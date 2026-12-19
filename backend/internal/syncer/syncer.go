@@ -177,6 +177,9 @@ func (s *Syncer) SyncTeacherNow(ctx context.Context, tid int64, includeComments 
 	if !s.enabled || tid >= 1000000 {
 		return nil
 	}
+	if s.db.ResolveTeacherTID(ctx, tid) != tid {
+		return nil
+	}
 	detail, err := s.up.TeacherDetail(ctx, tid)
 	if err != nil {
 		return err
@@ -208,6 +211,9 @@ func (s *Syncer) SyncTeacherNow(ctx context.Context, tid int64, includeComments 
 
 func (s *Syncer) SyncCommentsNow(ctx context.Context, tid int64) error {
 	if !s.enabled || tid >= 1000000 {
+		return nil
+	}
+	if s.db.ResolveTeacherTID(ctx, tid) != tid {
 		return nil
 	}
 	comments, err := s.up.Comments(ctx, tid, "time")

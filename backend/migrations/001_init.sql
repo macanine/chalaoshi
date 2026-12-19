@@ -258,6 +258,15 @@ ALTER TABLE teachers ADD COLUMN IF NOT EXISTS match_key TEXT NOT NULL DEFAULT ''
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_teachers_match_key ON teachers (match_key);
 
+-- Canonical redirect aliases for merged duplicate teacher IDs
+CREATE TABLE IF NOT EXISTS teacher_aliases (
+    alias_tid BIGINT PRIMARY KEY,
+    canonical_tid BIGINT NOT NULL REFERENCES teachers(tid) ON DELETE CASCADE,
+    reason TEXT NOT NULL DEFAULT '',
+    merged_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_teacher_aliases_canonical ON teacher_aliases (canonical_tid);
+
 
 
 

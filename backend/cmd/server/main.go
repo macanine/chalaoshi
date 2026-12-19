@@ -56,6 +56,11 @@ func main() {
 		log.Printf("[db] normalization backfill: courses=%d teachers=%d linked_tc=%d merged_tc=%d merged_recent=%d",
 			rep.CoursesUpdated, rep.TeachersUpdated, rep.TeacherCoursesLink, rep.TeacherCoursesMerge, rep.RecentCoursesMerged)
 	}
+	if merged, err := db.MergeDuplicateTeachers(ctx, store.ApprovedTeacherMerges); err != nil {
+		log.Printf("[db] teacher merge warning: %v", err)
+	} else if merged > 0 {
+		log.Printf("[db] merged %d approved duplicate teacher pairs into teacher_aliases", merged)
+	}
 	log.Println("[db] PostgreSQL connected and schema verified")
 	var campusKey string
 	if err := pool.QueryRow(ctx, "SELECT secret FROM campus_signing_key WHERE singleton").Scan(&campusKey); err != nil {

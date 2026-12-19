@@ -363,6 +363,7 @@ func (s *Server) handleV1Teacher(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 
 	detail, err := cache.GetOrLoad(r.Context(), s.cache, fmt.Sprintf("teacher:%d:v1", tid), 45*time.Second, 5*time.Minute, func(ctx context.Context) (*store.TeacherDetailV2, error) {
 		return s.loadTeacherLocalFirst(ctx, tid, "")
@@ -398,6 +399,7 @@ func (s *Server) handleV1Comments(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	sort := r.URL.Query().Get("sort")
 	if sort != "rate" {
 		sort = "time"
@@ -700,6 +702,7 @@ func (s *Server) handleV2TeacherDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	vh := s.voterHash(r)
 	detail, err := s.loadTeacherLocalFirst(r.Context(), tid, vh)
 	if err != nil {
@@ -722,6 +725,7 @@ func (s *Server) handleV2Comments(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	_ = s.ensureCommentsSynced(r.Context(), tid)
 
 	sort := r.URL.Query().Get("sort")
@@ -811,7 +815,11 @@ func (s *Server) handleV2Compare(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[int64]bool)
 	for _, p := range parts {
 		tid, err := parseTID(strings.TrimSpace(p))
-		if err != nil || seen[tid] {
+		if err != nil {
+			continue
+		}
+		tid = s.db.ResolveTeacherTID(r.Context(), tid)
+		if seen[tid] {
 			continue
 		}
 		seen[tid] = true
@@ -861,6 +869,7 @@ func (s *Server) handleV2UpdateTeacherProfile(w http.ResponseWriter, r *http.Req
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	var body struct {
 		store.TeacherProfileUpdate
 		TurnstileToken string `json:"turnstileToken"`
@@ -893,6 +902,7 @@ func (s *Server) handleV2SyncTeacher(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	if tid < 1000000 && s.syncer.Enabled() {
 		if err := s.syncer.SyncTeacherNow(r.Context(), tid, true); err != nil {
 			s.handleUpstreamError(w, err)
@@ -973,6 +983,7 @@ func (s *Server) handleV2RateTeacher(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	var body struct {
 		Score          *int   `json:"score"`
 		RollCall       int    `json:"rollCall"` // -1 no, 0 unchanged, 1 yes
@@ -1010,6 +1021,7 @@ func (s *Server) handleV2CreateComment(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	var body struct {
 		CourseName     string   `json:"courseName"`
 		Content        string   `json:"content"`

@@ -244,6 +244,7 @@ func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int
 		boot.Recent = s.bootRecent(ctx)
 	case strings.HasPrefix(r.URL.Path, "/teacher/"):
 		if tid, err := parseTID(strings.TrimPrefix(r.URL.Path, "/teacher/")); err == nil {
+			tid = s.db.ResolveTeacherTID(ctx, tid)
 			boot.Teacher = s.bootTeacher(ctx, tid)
 			if boot.Teacher != nil {
 				boot.Comments = s.bootComments(ctx, tid)
@@ -370,6 +371,14 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 		if name := strings.TrimSpace(r.URL.Query().Get("course")); name != "" && name != "." && name != ".." {
 			http.Redirect(w, r, coursePath(name), http.StatusMovedPermanently)
 			return
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/teacher/") {
+		if tid, err := parseTID(strings.TrimPrefix(r.URL.Path, "/teacher/")); err == nil {
+			if canonical := s.db.ResolveTeacherTID(r.Context(), tid); canonical != tid {
+				http.Redirect(w, r, "/teacher/"+strconv.FormatInt(canonical, 10), http.StatusMovedPermanently)
+				return
+			}
 		}
 	}
 	html, err := os.ReadFile(index)

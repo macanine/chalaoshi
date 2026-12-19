@@ -114,6 +114,12 @@ export default function TeacherDetailPage() {
     staleTime: 60 * 1000,
   });
 
+  useEffect(() => {
+    if (teacher && teacher.tid && tid && teacher.tid !== tid) {
+      navigate(`/teacher/${teacher.tid}`, { replace: true });
+    }
+  }, [teacher, tid, navigate]);
+
   usePageMeta(
     teacher ? `${teacher.name} 教师评价与课程绩点 · 浙江大学 · 查老师 Pro` : '教师评价 · 查老师 Pro',
     teacher ? `查看浙江大学${teacher.college}${teacher.name}老师的 ${teacher.commentCount} 条匿名评价、教学评分、点名情况和所授课程历史绩点。` : '',
