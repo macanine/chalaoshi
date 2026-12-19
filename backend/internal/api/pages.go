@@ -93,8 +93,16 @@ type pageLink struct {
 	Path, Text string
 }
 
+type bootDiscoverPayload struct {
+	TopRated      []store.TeacherHit  `json:"topRated,omitempty"`
+	MostCommented []store.TeacherHit  `json:"mostCommented,omitempty"`
+	HotCourses    []store.CourseHit   `json:"hotCourses,omitempty"`
+	Colleges      []store.CollegeStat `json:"colleges,omitempty"`
+	Stats         store.SiteStats     `json:"stats"`
+}
+
 type clientBoot struct {
-	Discover   *store.DiscoverResult  `json:"discover,omitempty"`
+	Discover   *bootDiscoverPayload   `json:"discover,omitempty"`
 	Recent     *store.RecentQueries   `json:"recent,omitempty"`
 	Teacher    *store.TeacherDetailV2 `json:"teacher,omitempty"`
 	Comments   *store.CommentPage     `json:"comments,omitempty"`
@@ -103,7 +111,7 @@ type clientBoot struct {
 	ServedAt   int64                  `json:"servedAt"`
 }
 
-func (s *Server) bootDiscover(ctx context.Context) *store.DiscoverResult {
+func (s *Server) bootDiscover(ctx context.Context, includeColleges bool) *bootDiscoverPayload {
 	res, err := cache.GetOrLoad(ctx, s.cache, "discover", 30*time.Second, 3*time.Minute, func(ctx context.Context) (store.DiscoverResult, error) {
 		v, err := s.db.GetDiscover(ctx)
 		if err != nil {
@@ -114,7 +122,16 @@ func (s *Server) bootDiscover(ctx context.Context) *store.DiscoverResult {
 	if err != nil {
 		return nil
 	}
-	return &res
+	payload := &bootDiscoverPayload{
+		TopRated:      res.TopRated,
+		MostCommented: res.MostCommented,
+		HotCourses:    res.HotCourses,
+		Stats:         res.Stats,
+	}
+	if includeColleges {
+		payload.Colleges = res.Colleges
+	}
+	return payload
 }
 
 func (s *Server) bootRecent(ctx context.Context) *store.RecentQueries {
@@ -123,6 +140,12 @@ func (s *Server) bootRecent(ctx context.Context) *store.RecentQueries {
 	})
 	if err != nil {
 		return nil
+	}
+	if len(res.Teachers) > 8 {
+		res.Teachers = res.Teachers[:8]
+	}
+	if len(res.Courses) > 8 {
+		res.Courses = res.Courses[:8]
 	}
 	return &res
 }
@@ -203,7 +226,7 @@ func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int
 	boot := &clientBoot{ServedAt: time.Now().UnixMilli()}
 	switch {
 	case r.URL.Path == "/":
-		boot.Discover = s.bootDiscover(ctx)
+		boot.Discover = s.bootDiscover(ctx, strings.TrimSpace(r.URL.Query().Get("college")) != "")
 		boot.Recent = s.bootRecent(ctx)
 	case r.URL.Path == "/course":
 		boot.Recent = s.bootRecent(ctx)

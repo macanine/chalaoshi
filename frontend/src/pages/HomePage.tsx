@@ -642,6 +642,12 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
                   </div>
                 ) : discoverTab === 'courses' ? (
                   <CourseGrid courses={discover.hotCourses} />
+                ) : !discover.colleges || discover.colleges.length === 0 ? (
+                  <div className="panel" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {[110, 96, 132, 88, 120, 104, 140, 92, 118, 100].map((w, idx) => (
+                      <div key={idx} className="skeleton" style={{ width: w, height: 32, borderRadius: 9999 }} />
+                    ))}
+                  </div>
                 ) : (
                   <div className="panel" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     {discover.colleges.map((c) => (

@@ -1156,6 +1156,8 @@ func (s *Server) spaHandler(staticDir string) http.Handler {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				} else if clean == "/index.html" {
 					w.Header().Set("Cache-Control", "no-cache")
+				} else if clean == "/icon.png" || clean == "/favicon.ico" {
+					w.Header().Set("Cache-Control", "public, max-age=604800")
 				}
 				fs.ServeHTTP(w, r)
 				return

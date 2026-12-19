@@ -207,6 +207,11 @@ input[type='checkbox'] {
   padding-block: 18px 96px;
 }
 
+.route-stage {
+  width: 100%;
+  min-width: 0;
+}
+
 /* ============================================================================
    Header — Apple / Linear Mathematically Balanced Glass Navbar
    ============================================================================ */
@@ -3774,6 +3779,7 @@ html:has(.modal-backdrop, .cselect-mobile-backdrop) {
     padding-bottom: env(safe-area-inset-bottom);
   }
   .mobile-nav-item {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3782,6 +3788,21 @@ html:has(.modal-backdrop, .cselect-mobile-backdrop) {
     height: 54px;
     font-size: 11px;
     color: var(--ink-muted);
+    transition: color 0.16s ease;
+  }
+  .mobile-nav-indicator {
+    position: absolute;
+    top: 0;
+    left: 28%;
+    right: 28%;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: var(--accent);
+  }
+  .mobile-nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .mobile-nav-item.active {
     color: var(--ink);
@@ -4352,7 +4373,27 @@ html[data-theme='dark'] .ops-chart-bar {
   }
 }
 
+@media (hover: hover) {
+  .teacher-card {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .teacher-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-sm);
+  }
+  .course-chip:hover {
+    transform: translateY(-1px);
+    border-color: var(--border-strong);
+    background: var(--surface-hover);
+    box-shadow: var(--shadow-xs);
+  }
+}
+
 @media (max-width: 359px) {
+  .discover-tabs-pill .nav-pill {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
   .ops-tabs .nav-pill-inner svg {
     display: none;
   }

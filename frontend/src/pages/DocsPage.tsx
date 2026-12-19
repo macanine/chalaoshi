@@ -148,14 +148,25 @@ export default function DocsPage() {
   return (
     <div className="container container-narrow docs-page">
       {/* Clean Editorial Docs Header */}
-      <header className="docs-header">
+      <motion.header
+        className="docs-header"
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      >
         <div>
           <h1 className="hero-title-text">开放 API 与 Agent Skill</h1>
         </div>
-      </header>
+      </motion.header>
 
       {/* Agent Skill Hero Card — course-schedule-planner */}
-      <section className="panel skill-panel" aria-labelledby="skill-guide-title">
+      <motion.section
+        className="panel skill-panel"
+        aria-labelledby="skill-guide-title"
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+      >
         <div className="skill-head">
           <div style={{ minWidth: 0 }}>
             <div className="skill-kicker">
@@ -218,21 +229,32 @@ export default function DocsPage() {
           <p>{examplePrompt}</p>
         </div>
 
-      </section>
+      </motion.section>
 
       {/* Clean Hairline-Separated Public API List */}
-      <section className="panel docs-api-panel">
+      <motion.section
+        className="panel docs-api-panel"
+        initial={{ opacity: 0, y: 14 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.34, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
+      >
         <div className="docs-list-head">
           <h2 className="section-title">公开只读接口</h2>
           <span className="docs-list-meta">JSON · CORS *</span>
         </div>
 
         <div className="doc-ep-list">
-          {READ_ENDPOINTS.map((ep) => {
+          {READ_ENDPOINTS.map((ep, idx) => {
             const isOpen = activeExample === ep.example;
             const isCopied = copiedPath === ep.example;
             return (
-              <div className="doc-ep-row" key={ep.path}>
+              <motion.div
+                className="doc-ep-row"
+                key={ep.path}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.24, delay: Math.min(0.12 + idx * 0.025, 0.34), ease: [0.22, 1, 0.36, 1] }}
+              >
                 <div className="doc-ep-top">
                   <div className="doc-ep-route">
                     <span className="doc-method-tag">GET</span>
@@ -305,11 +327,11 @@ export default function DocsPage() {
                     </motion.div>
                   )}
                 </AnimatePresence>
-              </div>
+              </motion.div>
             );
           })}
         </div>
-      </section>
+      </motion.section>
     </div>
   );
 }
