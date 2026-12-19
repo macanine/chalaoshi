@@ -299,48 +299,60 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 	}
 	var merges []mergeOp
 	for _, grp := range dupGroups {
-		// Prefer exact canonical teacher_name as winner anchor.
-		winnerIdx := 0
-		for i, r := range grp {
+		// Group rows into stats-compatible clusters so multiple distinct historical batches
+		// (e.g. Imran 4.10/428 vs 4.35/500) each deduplicate their own companion ±std row.
+		// Prefer exact canonical teacher_name rows as cluster anchors first.
+		ordered := make([]tcDupRow, 0, len(grp))
+		for _, r := range grp {
 			if r.tName == r.canonName {
-				winnerIdx = i
-				break
+				ordered = append(ordered, r)
 			}
 		}
-		winner := grp[winnerIdx]
-		for i, loser := range grp {
-			if i == winnerIdx {
+		for _, r := range grp {
+			if r.tName != r.canonName {
+				ordered = append(ordered, r)
+			}
+		}
+		clusters := make([]tcDupRow, 0, len(ordered))
+		for _, r := range ordered {
+			mergedInto := -1
+			for ci := range clusters {
+				if compatibleStats(clusters[ci], r) {
+					mergedInto = ci
+					break
+				}
+			}
+			if mergedInto == -1 {
+				clusters = append(clusters, r)
 				continue
 			}
-			if !compatibleStats(winner, loser) {
-				continue
-			}
+			winner := clusters[mergedInto]
 			op := mergeOp{
 				winnerID:  winner.id,
-				loserID:   loser.id,
+				loserID:   r.id,
 				gpaText:   winner.gpaText,
 				gpaMean:   winner.gpaMean,
 				gpaStd:    winner.gpaStd,
 				countText: winner.countText,
 				count:     winner.count,
-				localSum:  winner.localSum + loser.localSum,
-				localCnt:  winner.localCount + loser.localCount,
+				localSum:  winner.localSum + r.localSum,
+				localCnt:  winner.localCount + r.localCount,
 			}
 			// Take richer GPA text (especially one carrying ±std).
-			if op.gpaStd == nil && loser.gpaStd != nil {
-				op.gpaStd = loser.gpaStd
-				op.gpaText = loser.gpaText
-			} else if (op.gpaText == "" || op.gpaText == "N/A") && loser.gpaText != "" && loser.gpaText != "N/A" {
-				op.gpaText = loser.gpaText
+			if op.gpaStd == nil && r.gpaStd != nil {
+				op.gpaStd = r.gpaStd
+				op.gpaText = r.gpaText
+			} else if (op.gpaText == "" || op.gpaText == "N/A") && r.gpaText != "" && r.gpaText != "N/A" {
+				op.gpaText = r.gpaText
 			}
-			if op.gpaMean == nil && loser.gpaMean != nil {
-				op.gpaMean = loser.gpaMean
+			if op.gpaMean == nil && r.gpaMean != nil {
+				op.gpaMean = r.gpaMean
 			}
-			if loser.count > op.count {
-				op.count = loser.count
-				op.countText = loser.countText
-			} else if op.countText == "" && loser.countText != "" {
-				op.countText = loser.countText
+			if r.count > op.count {
+				op.count = r.count
+				op.countText = r.countText
+			} else if op.countText == "" && r.countText != "" {
+				op.countText = r.countText
 			}
 			winner.gpaText = op.gpaText
 			winner.gpaMean = op.gpaMean
@@ -349,6 +361,7 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 			winner.count = op.count
 			winner.localSum = op.localSum
 			winner.localCount = op.localCnt
+			clusters[mergedInto] = winner
 			merges = append(merges, op)
 		}
 	}

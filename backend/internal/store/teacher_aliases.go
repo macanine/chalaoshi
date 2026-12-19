@@ -29,6 +29,16 @@ var ApprovedTeacherMerges = []TeacherMergePair{
 	{CanonicalTID: 6824, AliasTID: 6468, Reason: "陈峰（医学院）空壳归并"},
 	{CanonicalTID: 7393, AliasTID: 5965, Reason: "黄昕（医学院）空壳归并"},
 	{CanonicalTID: 7278, AliasTID: 7420, Reason: "王燕（环境与资源学院）双空壳归并"},
+	// Foreign/English-name teachers split by college rename or casing/whitespace differences
+	{CanonicalTID: 3686, AliasTID: 9221, Reason: "Timothy John Osborne（学院更名/全大写）拆号合并"},
+	{CanonicalTID: 4865, AliasTID: 9218, Reason: "Mario Circelli（学院更名/全大写）拆号合并"},
+	{CanonicalTID: 4319, AliasTID: 9223, Reason: "Zaki Beydoun（学院更名/全大写）拆号合并"},
+	{CanonicalTID: 1492, AliasTID: 9288, Reason: "Imran Haider Shamsi（全大写）拆号合并"},
+	{CanonicalTID: 5179, AliasTID: 9230, Reason: "Therese Hesketh（全大写）拆号合并"},
+	{CanonicalTID: 7105, AliasTID: 9418, Reason: "Horiuchi Toshio（学院更名/全大写）拆号合并"},
+	{CanonicalTID: 6126, AliasTID: 8537, Reason: "Thomas Pahtz（全角空格/大小写）拆号合并"},
+	{CanonicalTID: 7795, AliasTID: 9365, Reason: "Xin Gu（全大写）拆号合并"},
+	{CanonicalTID: 8902, AliasTID: 9364, Reason: "SongHa Joo（空格差异）拆号合并"},
 }
 
 // ResolveTeacherTID maps a merged alias tid to its canonical tid.

@@ -50,16 +50,16 @@ func main() {
 	if err := db.Migrate(ctx, migrations.InitSQL); err != nil {
 		log.Fatalf("migrate postgres: %v", err)
 	}
+	if merged, err := db.MergeDuplicateTeachers(ctx, store.ApprovedTeacherMerges); err != nil {
+		log.Printf("[db] teacher merge warning: %v", err)
+	} else if merged > 0 {
+		log.Printf("[db] merged %d approved duplicate teacher pairs into teacher_aliases", merged)
+	}
 	if rep, err := db.BackfillNormalization(ctx); err != nil {
 		log.Printf("[db] normalization backfill warning: %v", err)
 	} else if rep.CoursesUpdated > 0 || rep.TeachersUpdated > 0 || rep.TeacherCoursesLink > 0 || rep.TeacherCoursesMerge > 0 || rep.RecentCoursesMerged != 0 {
 		log.Printf("[db] normalization backfill: courses=%d teachers=%d linked_tc=%d merged_tc=%d merged_recent=%d",
 			rep.CoursesUpdated, rep.TeachersUpdated, rep.TeacherCoursesLink, rep.TeacherCoursesMerge, rep.RecentCoursesMerged)
-	}
-	if merged, err := db.MergeDuplicateTeachers(ctx, store.ApprovedTeacherMerges); err != nil {
-		log.Printf("[db] teacher merge warning: %v", err)
-	} else if merged > 0 {
-		log.Printf("[db] merged %d approved duplicate teacher pairs into teacher_aliases", merged)
 	}
 	log.Println("[db] PostgreSQL connected and schema verified")
 	var campusKey string
