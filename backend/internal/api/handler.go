@@ -14,6 +14,7 @@ import (
 
 	"chalaoshi-backend/internal/cache"
 	"chalaoshi-backend/internal/config"
+	"chalaoshi-backend/internal/normalize"
 	"chalaoshi-backend/internal/security"
 	"chalaoshi-backend/internal/store"
 	"chalaoshi-backend/internal/syncer"
@@ -464,21 +465,21 @@ func (s *Server) handleV1GPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := s.loadCourseTeachersLocalFirst(r.Context(), course)
+	detail, err := s.loadCourseDetailLocalFirst(r.Context(), course)
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	if len(rows) > 0 {
+	if len(detail.Rows) > 0 {
 		go func() {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			s.db.RecordRecentCourse(bgCtx, course)
+			s.db.RecordRecentCourse(bgCtx, detail.Course)
 		}()
 	}
 
-	v1 := make([]store.GPARowV1, 0, len(rows))
-	for _, row := range rows {
+	v1 := make([]store.GPARowV1, 0, len(detail.Rows))
+	for _, row := range detail.Rows {
 		v1 = append(v1, store.GPARowV1{
 			Teacher: row.TeacherName,
 			GPA:     row.GPA,
@@ -486,33 +487,37 @@ func (s *Server) handleV1GPA(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
-		"course": course,
+		"course": detail.Course,
 		"rows":   v1,
 	})
 }
 
-func (s *Server) loadCourseTeachersLocalFirst(ctx context.Context, course string) ([]store.CourseTeacherRow, error) {
-	cacheKey := "course:" + course
-	return cache.GetOrLoad(ctx, s.cache, cacheKey, 60*time.Second, 15*time.Minute, func(ctx context.Context) ([]store.CourseTeacherRow, error) {
-		rows, synced, err := s.db.GetCourseTeachers(ctx, course)
+func (s *Server) loadCourseDetailLocalFirst(ctx context.Context, course string) (store.CourseDetail, error) {
+	ck := normalize.CourseCanonicalKey(course)
+	if ck == "" {
+		ck = course
+	}
+	cacheKey := "course:" + ck
+	return cache.GetOrLoad(ctx, s.cache, cacheKey, 60*time.Second, 15*time.Minute, func(ctx context.Context) (store.CourseDetail, error) {
+		detail, synced, err := s.db.GetCourseDetail(ctx, course)
 		if err != nil {
-			return nil, err
+			return store.CourseDetail{}, err
 		}
-		if synced || len(rows) > 0 {
+		if synced || len(detail.Rows) > 0 {
 			if !synced && s.syncer.Enabled() {
 				s.syncer.EnqueueCourseGPA(course)
 			}
-			return rows, nil
+			return detail, nil
 		}
 		if s.syncer.Enabled() {
 			if sErr := s.syncer.SyncCourseGPANow(ctx, course); sErr == nil {
-				fresh, _, fErr := s.db.GetCourseTeachers(ctx, course)
+				fresh, _, fErr := s.db.GetCourseDetail(ctx, course)
 				return fresh, fErr
 			} else {
-				return nil, sErr
+				return store.CourseDetail{}, sErr
 			}
 		}
-		return rows, nil
+		return detail, nil
 	})
 }
 
@@ -775,23 +780,20 @@ func (s *Server) handleV2CourseDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_param", "课程名无效")
 		return
 	}
-	rows, err := s.loadCourseTeachersLocalFirst(r.Context(), course)
+	detail, err := s.loadCourseDetailLocalFirst(r.Context(), course)
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	s.recordEvent(r, "course", course, course)
-	if len(rows) > 0 {
+	s.recordEvent(r, "course", detail.Course, detail.Course)
+	if len(detail.Rows) > 0 {
 		go func() {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			s.db.RecordRecentCourse(bgCtx, course)
+			s.db.RecordRecentCourse(bgCtx, detail.Course)
 		}()
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"course": course,
-		"rows":   rows,
-	})
+	s.writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) handleV2Compare(w http.ResponseWriter, r *http.Request) {

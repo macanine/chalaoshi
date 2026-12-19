@@ -247,5 +247,17 @@ INSERT INTO site_counters (key, value)
 SELECT 'queries', count(*) FROM access_events WHERE kind IN ('search', 'teacher', 'course')
 ON CONFLICT (key) DO NOTHING;
 
+-- Canonical normalization & unified display columns (non-destructive; keeps raw upstream names intact)
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS canonical_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_courses_canonical_key ON courses (canonical_key);
+CREATE INDEX IF NOT EXISTS idx_courses_canonical_key_trgm ON courses USING gin (canonical_key gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_courses_display_name_trgm ON courses USING gin (display_name gin_trgm_ops);
+
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS match_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_teachers_match_key ON teachers (match_key);
+
+
 
 

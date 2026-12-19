@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"chalaoshi-backend/internal/cache"
+	"chalaoshi-backend/internal/normalize"
 	"chalaoshi-backend/internal/store"
 	"chalaoshi-backend/internal/upstream"
 )
@@ -246,6 +247,9 @@ func (s *Syncer) SyncCourseGPANow(ctx context.Context, course string) error {
 	if s.cache != nil {
 		s.cache.DeletePrefix(ctx, "gpa:"+course)
 		s.cache.DeletePrefix(ctx, "course:"+course)
+		if ck := normalize.CourseCanonicalKey(course); ck != "" {
+			s.cache.DeletePrefix(ctx, "course:"+ck)
+		}
 	}
 	return nil
 }

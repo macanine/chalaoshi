@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"chalaoshi-backend/internal/normalize"
 	"chalaoshi-backend/internal/security"
 	"chalaoshi-backend/internal/upstream"
 
@@ -124,6 +125,8 @@ func computeEffective(
 
 func (s *Store) UpsertTeacherHit(ctx context.Context, hit upstream.TeacherHit) error {
 	py, ini := security.NamePinyin(hit.Name)
+	mk := normalize.TeacherMatchKey(hit.Name)
+	dsp := normalize.TeacherDisplayName(hit.Name)
 	var score *float64
 	if hit.Score != "" && hit.Score != "N/A" {
 		if v, err := strconv.ParseFloat(hit.Score, 64); err == nil {
@@ -131,17 +134,19 @@ func (s *Store) UpsertTeacherHit(ctx context.Context, hit upstream.TeacherHit) e
 		}
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO teachers (tid, name, name_pinyin, name_initials, college, source, upstream_score, effective_score)
-		VALUES ($1, $2, $3, $4, $5, 'upstream', $6, $6)
+		INSERT INTO teachers (tid, name, match_key, display_name, name_pinyin, name_initials, college, source, upstream_score, effective_score)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'upstream', $8, $8)
 		ON CONFLICT (tid) DO UPDATE SET
 			name = COALESCE(NULLIF(EXCLUDED.name, ''), teachers.name),
+			match_key = COALESCE(NULLIF(EXCLUDED.match_key, ''), teachers.match_key),
+			display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), teachers.display_name),
 			name_pinyin = COALESCE(NULLIF(EXCLUDED.name_pinyin, ''), teachers.name_pinyin),
 			name_initials = COALESCE(NULLIF(EXCLUDED.name_initials, ''), teachers.name_initials),
 			college = COALESCE(NULLIF(EXCLUDED.college, ''), teachers.college),
 			upstream_score = COALESCE(EXCLUDED.upstream_score, teachers.upstream_score),
 			effective_score = COALESCE(teachers.effective_score, EXCLUDED.effective_score),
 			updated_at = now()
-	`, hit.TID, hit.Name, py, ini, hit.College, score)
+	`, hit.TID, hit.Name, mk, dsp, py, ini, hit.College, score)
 	return err
 }
 
@@ -153,6 +158,8 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 	defer tx.Rollback(ctx)
 
 	py, ini := security.NamePinyin(d.Name)
+	tMatchKey := normalize.TeacherMatchKey(d.Name)
+	tDisplay := normalize.TeacherDisplayName(d.Name)
 	var upScore *float64
 	if d.Score != "" && d.Score != "N/A" {
 		if v, pErr := strconv.ParseFloat(d.Score, 64); pErr == nil {
@@ -178,18 +185,20 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO teachers (
-			tid, name, name_pinyin, name_initials, college, source,
+			tid, name, match_key, display_name, name_pinyin, name_initials, college, source,
 			upstream_score, upstream_rating_count, upstream_roll_call_rate, upstream_comment_count,
 			effective_score, effective_rating_count, effective_roll_call_rate, effective_comment_count,
 			detail_synced, last_synced_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, 'upstream',
-			$6, $7, $8, $9,
-			$10, $11, $12, $13,
+			$1, $2, $3, $4, $5, $6, $7, 'upstream',
+			$8, $9, $10, $11,
+			$12, $13, $14, $15,
 			TRUE, now(), now()
 		)
 		ON CONFLICT (tid) DO UPDATE SET
 			name = EXCLUDED.name,
+			match_key = EXCLUDED.match_key,
+			display_name = EXCLUDED.display_name,
 			name_pinyin = EXCLUDED.name_pinyin,
 			name_initials = EXCLUDED.name_initials,
 			college = COALESCE(NULLIF(EXCLUDED.college, ''), teachers.college),
@@ -204,7 +213,7 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 			detail_synced = TRUE,
 			last_synced_at = now(),
 			updated_at = now()
-	`, d.TID, d.Name, py, ini, d.College,
+	`, d.TID, d.Name, tMatchKey, tDisplay, py, ini, d.College,
 		upScore, d.RatingCount, d.RollCallRate, d.CommentCount,
 		effScore, effCount, effRollCall, effComments)
 	if err != nil {
@@ -217,12 +226,17 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 		if cName == "" {
 			continue
 		}
+		cKey := normalize.CourseCanonicalKey(cName)
+		cDsp := normalize.CourseDisplayName(cName)
 		var courseID int64
 		err = tx.QueryRow(ctx, `
-			INSERT INTO courses (name, source) VALUES ($1, 'upstream')
-			ON CONFLICT (name) DO UPDATE SET updated_at = now()
+			INSERT INTO courses (name, canonical_key, display_name, source) VALUES ($1, $2, $3, 'upstream')
+			ON CONFLICT (name) DO UPDATE SET
+				canonical_key = EXCLUDED.canonical_key,
+				display_name = EXCLUDED.display_name,
+				updated_at = now()
 			RETURNING id
-		`, cName).Scan(&courseID)
+		`, cName, cKey, cDsp).Scan(&courseID)
 		if err != nil {
 			return err
 		}
@@ -322,13 +336,20 @@ func (s *Store) UpsertCourseGPARows(ctx context.Context, courseName string, rows
 	}
 	defer tx.Rollback(ctx)
 
+	cKey := normalize.CourseCanonicalKey(courseName)
+	cDsp := normalize.CourseDisplayName(courseName)
 	var courseID int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO courses (name, source, gpa_synced, last_synced_at)
-		VALUES ($1, 'upstream', TRUE, now())
-		ON CONFLICT (name) DO UPDATE SET gpa_synced = TRUE, last_synced_at = now(), updated_at = now()
+		INSERT INTO courses (name, canonical_key, display_name, source, gpa_synced, last_synced_at)
+		VALUES ($1, $2, $3, 'upstream', TRUE, now())
+		ON CONFLICT (name) DO UPDATE SET
+			canonical_key = EXCLUDED.canonical_key,
+			display_name = EXCLUDED.display_name,
+			gpa_synced = TRUE,
+			last_synced_at = now(),
+			updated_at = now()
 		RETURNING id
-	`, courseName).Scan(&courseID)
+	`, courseName, cKey, cDsp).Scan(&courseID)
 	if err != nil {
 		return err
 	}
@@ -338,15 +359,41 @@ func (s *Store) UpsertCourseGPARows(ctx context.Context, courseName string, rows
 		if tName == "" {
 			continue
 		}
-		var matchedTID *int64
-		var tid int64
-		if qErr := tx.QueryRow(ctx, `
-			SELECT tid FROM teachers WHERE name = $1 ORDER BY effective_rating_count DESC, tid ASC LIMIT 1
-		`, tName).Scan(&tid); qErr == nil {
-			matchedTID = &tid
-		}
+		matchedTID := lookupTeacherTID(ctx, tx, tName)
 		mean, std := parseGPAParts(r.GPA)
 		cnt := parseSampleCount(r.Count)
+		// If this teacher already has a companion row for the same course (e.g. spaced name from /t/:tid/
+		// missing ±std), enrich that row instead of inserting a duplicate spaceless-name row.
+		if matchedTID != nil {
+			var existingID int64
+			var exMean, exStd *float64
+			var exCnt int
+			if qErr := tx.QueryRow(ctx, `
+				SELECT id, gpa_mean, gpa_std, sample_count
+				FROM teacher_courses
+				WHERE course_id = $1 AND teacher_tid = $2 AND teacher_name <> $3
+				ORDER BY id ASC LIMIT 1
+			`, courseID, *matchedTID, tName).Scan(&existingID, &exMean, &exStd, &exCnt); qErr == nil {
+				meanOK := exMean == nil || mean == nil || math.Abs(*exMean-*mean) <= 0.005
+				cntOK := exCnt == 0 || cnt == 0 || exCnt == cnt
+				if meanOK && cntOK {
+					_, err = tx.Exec(ctx, `
+						UPDATE teacher_courses SET
+							gpa_text = CASE WHEN ($2::double precision IS NOT NULL AND gpa_std IS NULL) OR gpa_text IN ('', 'N/A') THEN $3 ELSE gpa_text END,
+							gpa_mean = COALESCE(gpa_mean, $4),
+							gpa_std = COALESCE(gpa_std, $2),
+							sample_count_text = CASE WHEN $5 > sample_count OR sample_count_text = '' THEN $6 ELSE sample_count_text END,
+							sample_count = GREATEST(sample_count, $5),
+							updated_at = now()
+						WHERE id = $1
+					`, existingID, std, r.GPA, mean, cnt, r.Count)
+					if err != nil {
+						return err
+					}
+					continue
+				}
+			}
+		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO teacher_courses (
 				teacher_tid, teacher_name, course_id, course_name,
@@ -433,14 +480,19 @@ func (s *Store) SearchTeachers(ctx context.Context, f SearchFilter) ([]TeacherHi
 
 	sqlStr := fmt.Sprintf(`
 		SELECT
-			t.tid, t.name, t.name_pinyin, t.college, t.title,
+			t.tid, COALESCE(NULLIF(t.display_name, ''), t.name) AS name, t.name_pinyin, t.college, t.title,
 			t.effective_score, t.effective_rating_count, t.effective_comment_count, t.effective_roll_call_rate, t.source,
 			COALESCE((
-				SELECT array_agg(c.course_name)
+				SELECT array_agg(c.dname)
 				FROM (
-					SELECT course_name FROM teacher_courses
-					WHERE teacher_tid = t.tid
-					ORDER BY sample_count DESC, gpa_mean DESC NULLS LAST
+					SELECT COALESCE(NULLIF(co.display_name, ''), tc.course_name) AS dname,
+						MAX(tc.sample_count) AS max_n,
+						MAX(tc.gpa_mean) AS max_g
+					FROM teacher_courses tc
+					LEFT JOIN courses co ON co.id = tc.course_id
+					WHERE tc.teacher_tid = t.tid
+					GROUP BY dname
+					ORDER BY max_n DESC, max_g DESC NULLS LAST
 					LIMIT 2
 				) c
 			), '{}') AS top_courses
@@ -493,32 +545,92 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 	var err error
 	if q == "" {
 		rows, err = s.pool.Query(ctx, `
-			SELECT c.id, c.name, c.code, c.college, c.source,
-				COUNT(tc.id) AS teacher_count,
-				AVG(tc.gpa_mean) AS avg_gpa
-			FROM courses c
-			LEFT JOIN teacher_courses tc ON tc.course_id = c.id
-			WHERE c.name NOT SIMILAR TO '%(毕业论文|毕业设计|毕业实习|专业实习|生产实习|认知实习|社会实践|社会调查|读书报告|科研训练|暑期实践|军训)%'
-			GROUP BY c.id
-			HAVING COUNT(tc.id) > 0
-			ORDER BY teacher_count DESC, c.id ASC
+			WITH per_course AS (
+				SELECT
+					c.id,
+					COALESCE(NULLIF(c.canonical_key, ''), c.name) AS ckey,
+					COALESCE(NULLIF(c.display_name, ''), c.name) AS dname,
+					c.code,
+					c.college,
+					c.source,
+					COUNT(tc.id) AS tc_cnt,
+					SUM(CASE WHEN tc.gpa_mean IS NOT NULL THEN tc.gpa_mean ELSE 0 END) AS gpa_sum,
+					COUNT(tc.gpa_mean) AS gpa_cnt
+				FROM courses c
+				LEFT JOIN teacher_courses tc ON tc.course_id = c.id
+				WHERE COALESCE(NULLIF(c.display_name, ''), c.name) NOT SIMILAR TO '%(毕业论文|毕业设计|毕业实习|专业实习|生产实习|认知实习|社会实践|社会调查|读书报告|科研训练|暑期实践|军训)%'
+				GROUP BY c.id
+			),
+			grouped AS (
+				SELECT
+					(ARRAY_AGG(id ORDER BY tc_cnt DESC, id ASC))[1] AS id,
+					(ARRAY_AGG(dname ORDER BY tc_cnt DESC, id ASC))[1] AS name,
+					COALESCE(MAX(NULLIF(code, '')), '') AS code,
+					COALESCE(MAX(NULLIF(college, '')), '') AS college,
+					(ARRAY_AGG(source ORDER BY tc_cnt DESC, id ASC))[1] AS source,
+					SUM(tc_cnt)::int AS teacher_count,
+					COUNT(*)::int AS variant_count,
+					CASE WHEN SUM(gpa_cnt) > 0 THEN SUM(gpa_sum) / SUM(gpa_cnt) ELSE NULL END AS avg_gpa
+				FROM per_course
+				GROUP BY ckey
+				HAVING SUM(tc_cnt) > 0
+			)
+			SELECT id, name, code, college, source, teacher_count, variant_count, avg_gpa
+			FROM grouped
+			ORDER BY teacher_count DESC, id ASC
 			LIMIT $1
 		`, limit)
 	} else {
+		qKey := normalize.CourseCanonicalKey(q)
+		qDsp := normalize.CourseDisplayName(q)
 		rows, err = s.pool.Query(ctx, `
-			SELECT c.id, c.name, c.code, c.college, c.source,
-				COUNT(tc.id) AS teacher_count,
-				AVG(tc.gpa_mean) AS avg_gpa
-			FROM courses c
-			LEFT JOIN teacher_courses tc ON tc.course_id = c.id
-			WHERE c.name ILIKE $1 OR c.code ILIKE $1 OR similarity(c.name, $2) > 0.2
-			GROUP BY c.id
+			WITH matched AS (
+				SELECT
+					c.id,
+					COALESCE(NULLIF(c.canonical_key, ''), c.name) AS ckey,
+					COALESCE(NULLIF(c.display_name, ''), c.name) AS dname,
+					c.code,
+					c.college,
+					c.source,
+					COUNT(tc.id) AS tc_cnt,
+					SUM(CASE WHEN tc.gpa_mean IS NOT NULL THEN tc.gpa_mean ELSE 0 END) AS gpa_sum,
+					COUNT(tc.gpa_mean) AS gpa_cnt
+				FROM courses c
+				LEFT JOIN teacher_courses tc ON tc.course_id = c.id
+				WHERE ($1 <> '' AND (c.canonical_key ILIKE $2 OR similarity(c.canonical_key, $1) > 0.2))
+				   OR c.display_name ILIKE $3
+				   OR c.name ILIKE $3
+				   OR c.code ILIKE $3
+				   OR similarity(c.display_name, $4) > 0.2
+				GROUP BY c.id
+			),
+			grouped AS (
+				SELECT
+					ckey,
+					(ARRAY_AGG(id ORDER BY tc_cnt DESC, id ASC))[1] AS id,
+					(ARRAY_AGG(dname ORDER BY tc_cnt DESC, id ASC))[1] AS name,
+					COALESCE(MAX(NULLIF(code, '')), '') AS code,
+					COALESCE(MAX(NULLIF(college, '')), '') AS college,
+					(ARRAY_AGG(source ORDER BY tc_cnt DESC, id ASC))[1] AS source,
+					SUM(tc_cnt)::int AS teacher_count,
+					COUNT(*)::int AS variant_count,
+					CASE WHEN SUM(gpa_cnt) > 0 THEN SUM(gpa_sum) / SUM(gpa_cnt) ELSE NULL END AS avg_gpa
+				FROM matched
+				GROUP BY ckey
+			)
+			SELECT id, name, code, college, source, teacher_count, variant_count, avg_gpa
+			FROM grouped
 			ORDER BY
-				CASE WHEN c.name = $2 THEN 0 WHEN c.name ILIKE $2 || '%' THEN 1 ELSE 2 END,
+				CASE
+					WHEN $1 <> '' AND ckey = $1 THEN 0
+					WHEN $1 <> '' AND ckey LIKE $1 || '%' THEN 1
+					WHEN name ILIKE $4 || '%' THEN 2
+					ELSE 3
+				END,
 				teacher_count DESC,
-				c.name ASC
-			LIMIT $3
-		`, "%"+q+"%", q, limit)
+				name ASC
+			LIMIT $5
+		`, qKey, "%"+qKey+"%", "%"+q+"%", qDsp, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -528,8 +640,11 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 	out := make([]CourseHit, 0)
 	for rows.Next() {
 		var h CourseHit
-		if err := rows.Scan(&h.ID, &h.Name, &h.Code, &h.College, &h.Source, &h.TeacherCount, &h.AvgGPA); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Code, &h.College, &h.Source, &h.TeacherCount, &h.VariantCount, &h.AvgGPA); err != nil {
 			return nil, err
+		}
+		if h.VariantCount <= 1 {
+			h.VariantCount = 0
 		}
 		if h.AvgGPA != nil {
 			v := math.Round(*h.AvgGPA*100) / 100
@@ -542,7 +657,7 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 
 func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash string) (*TeacherDetailV2, error) {
 	var (
-		name, namePinyin, college, source          string
+		name, rawName, namePinyin, college, source string
 		title, department, email, office, res, bio string
 		upScore, upRollCall                        *float64
 		upCount, upComments                        int
@@ -559,7 +674,7 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 
 	err := s.pool.QueryRow(ctx, `
 		SELECT
-			name, name_pinyin, college, source,
+			COALESCE(NULLIF(display_name, ''), name), name, name_pinyin, college, source,
 			title, department, email, office, research_areas, bio,
 			upstream_score, upstream_rating_count, upstream_roll_call_rate, upstream_comment_count,
 			local_score_sum, local_rating_count, local_roll_call_yes, local_roll_call_no, local_comment_count,
@@ -567,7 +682,7 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 			view_count, detail_synced, comments_synced, last_synced_at
 		FROM teachers WHERE tid = $1
 	`, tid).Scan(
-		&name, &namePinyin, &college, &source,
+		&name, &rawName, &namePinyin, &college, &source,
 		&title, &department, &email, &office, &res, &bio,
 		&upScore, &upCount, &upRollCall, &upComments,
 		&locScoreSum, &locCount, &locRollYes, &locRollNo, &locComms,
@@ -590,11 +705,12 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 	// Courses taught by this teacher
 	courses := make([]CourseGPA, 0)
 	cRows, err := s.pool.Query(ctx, `
-		SELECT course_name, gpa_text, gpa_mean, gpa_std, sample_count_text, sample_count, source
-		FROM teacher_courses
-		WHERE teacher_tid = $1 OR (teacher_tid IS NULL AND teacher_name = $2)
-		ORDER BY sample_count DESC, gpa_mean DESC NULLS LAST, course_name ASC
-	`, tid, name)
+		SELECT COALESCE(NULLIF(c.display_name, ''), tc.course_name), tc.gpa_text, tc.gpa_mean, tc.gpa_std, tc.sample_count_text, tc.sample_count, tc.source
+		FROM teacher_courses tc
+		LEFT JOIN courses c ON c.id = tc.course_id
+		WHERE tc.teacher_tid = $1 OR (tc.teacher_tid IS NULL AND tc.teacher_name = $2)
+		ORDER BY tc.sample_count DESC, tc.gpa_mean DESC NULLS LAST, tc.course_name ASC
+	`, tid, rawName)
 	if err == nil {
 		defer cRows.Close()
 		for cRows.Next() {
@@ -801,16 +917,57 @@ func (s *Store) GetComments(ctx context.Context, f CommentFilter) ([]CommentV2, 
 	return out, total, rows.Err()
 }
 
-func (s *Store) GetCourseTeachers(ctx context.Context, courseName string) ([]CourseTeacherRow, bool, error) {
+func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseDetail, bool, error) {
+	ck := normalize.CourseCanonicalKey(courseName)
+	displayTitle := normalize.CourseDisplayName(courseName)
+	detail := CourseDetail{Course: displayTitle, Rows: make([]CourseTeacherRow, 0)}
+
+	// Find all raw course records that belong to the same canonical course.
+	cRows, err := s.pool.Query(ctx, `
+		SELECT c.id, c.name, COALESCE(NULLIF(c.display_name, ''), c.name), c.gpa_synced,
+			(SELECT COUNT(*) FROM teacher_courses tc WHERE tc.course_id = c.id) AS tc_cnt
+		FROM courses c
+		WHERE ($1 <> '' AND c.canonical_key = $1) OR c.name = $2
+		ORDER BY tc_cnt DESC, c.id ASC
+	`, ck, courseName)
+	if err != nil {
+		return detail, false, err
+	}
+	var ids []int64
+	var variants []string
 	var synced bool
-	err := s.pool.QueryRow(ctx, `SELECT gpa_synced FROM courses WHERE name = $1`, courseName).Scan(&synced)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, err
+	for cRows.Next() {
+		var id int64
+		var rawName, dName string
+		var gSync bool
+		var tcCnt int64
+		if sErr := cRows.Scan(&id, &rawName, &dName, &gSync, &tcCnt); sErr != nil {
+			cRows.Close()
+			return detail, false, sErr
+		}
+		if len(ids) == 0 && dName != "" {
+			detail.Course = dName
+		}
+		ids = append(ids, id)
+		variants = append(variants, rawName)
+		if gSync {
+			synced = true
+		}
+	}
+	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return detail, false, err
+	}
+	if len(ids) == 0 {
+		return detail, false, nil
+	}
+	if len(variants) > 1 {
+		detail.Variants = variants
 	}
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT
-			tc.teacher_name,
+			COALESCE(NULLIF(t.display_name, ''), tc.teacher_name),
 			tc.teacher_tid,
 			COALESCE(t.college, ''),
 			t.effective_score,
@@ -821,27 +978,31 @@ func (s *Store) GetCourseTeachers(ctx context.Context, courseName string) ([]Cou
 			tc.gpa_std,
 			tc.sample_count_text,
 			tc.sample_count,
+			tc.course_name,
 			tc.source
 		FROM teacher_courses tc
 		LEFT JOIN teachers t ON t.tid = tc.teacher_tid
-		WHERE tc.course_name = $1
+		WHERE tc.course_id = ANY($1)
 		ORDER BY tc.gpa_mean DESC NULLS LAST, tc.sample_count DESC, tc.teacher_name ASC
-	`, courseName)
+	`, ids)
 	if err != nil {
-		return nil, synced, err
+		return detail, synced, err
 	}
 	defer rows.Close()
 
 	out := make([]CourseTeacherRow, 0)
+	teacherCounts := make(map[string]int)
+	rawCourseNames := make([]string, 0)
 	for rows.Next() {
 		var r CourseTeacherRow
 		var tid *int64
 		var score, rc *float64
+		var rawCourse string
 		if err := rows.Scan(
 			&r.TeacherName, &tid, &r.College, &score, &rc, &r.CommentCount,
-			&r.GPA, &r.GPAMean, &r.GPAStd, &r.Count, &r.SampleCount, &r.Source,
+			&r.GPA, &r.GPAMean, &r.GPAStd, &r.Count, &r.SampleCount, &rawCourse, &r.Source,
 		); err != nil {
-			return nil, synced, err
+			return detail, synced, err
 		}
 		if tid != nil {
 			r.TID = strconv.FormatInt(*tid, 10)
@@ -850,8 +1011,37 @@ func (s *Store) GetCourseTeachers(ctx context.Context, courseName string) ([]Cou
 		r.ScoreNum = score
 		r.RollCallRate = formatRollCall(rc)
 		out = append(out, r)
+		rawCourseNames = append(rawCourseNames, rawCourse)
+		tKey := r.TID
+		if tKey == "" {
+			tKey = "name:" + normalize.TeacherMatchKey(r.TeacherName)
+		}
+		teacherCounts[tKey]++
 	}
-	return out, synced, rows.Err()
+	if err := rows.Err(); err != nil {
+		return detail, synced, err
+	}
+
+	// Only label raw variant when a course cluster has multiple raw records AND the same teacher
+	// appears more than once (so users understand why two distinct GPAs exist without visual clutter).
+	if len(variants) > 1 {
+		for i := range out {
+			tKey := out[i].TID
+			if tKey == "" {
+				tKey = "name:" + normalize.TeacherMatchKey(out[i].TeacherName)
+			}
+			if teacherCounts[tKey] > 1 {
+				out[i].Variant = rawCourseNames[i]
+			}
+		}
+	}
+	detail.Rows = out
+	return detail, synced, nil
+}
+
+func (s *Store) GetCourseTeachers(ctx context.Context, courseName string) ([]CourseTeacherRow, bool, error) {
+	detail, synced, err := s.GetCourseDetail(ctx, courseName)
+	return detail.Rows, synced, err
 }
 
 func (s *Store) GetColleges(ctx context.Context) ([]CollegeStat, error) {
@@ -880,7 +1070,7 @@ func (s *Store) GetColleges(ctx context.Context) ([]CollegeStat, error) {
 func (s *Store) GetStats(ctx context.Context) (SiteStats, error) {
 	var st SiteStats
 	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM teachers`).Scan(&st.Teachers)
-	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM courses`).Scan(&st.Courses)
+	_ = s.pool.QueryRow(ctx, `SELECT COUNT(DISTINCT COALESCE(NULLIF(canonical_key, ''), name)) FROM courses`).Scan(&st.Courses)
 	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM comments WHERE status = 'visible'`).Scan(&st.Comments)
 	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(effective_rating_count), 0) FROM teachers`).Scan(&st.Ratings)
 	_ = s.pool.QueryRow(ctx, `
@@ -1002,17 +1192,19 @@ func (s *Store) RecordRecentTeacher(ctx context.Context, tid int64, name, colleg
 }
 
 func (s *Store) RecordRecentCourse(ctx context.Context, course string) {
-	course = strings.TrimSpace(course)
-	if course == "" {
+	ck := normalize.CourseCanonicalKey(course)
+	dsp := normalize.CourseDisplayName(course)
+	if ck == "" || dsp == "" {
 		return
 	}
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO recent_queries (kind, item_key, name, hit_count, last_hit_at)
-		VALUES ('course', $1, $1, 1, now())
+		VALUES ('course', $1, $2, 1, now())
 		ON CONFLICT (kind, item_key) DO UPDATE SET
+			name = EXCLUDED.name,
 			hit_count = recent_queries.hit_count + 1,
 			last_hit_at = now()
-	`, course)
+	`, ck, dsp)
 }
 
 func (s *Store) GetRecentQueries(ctx context.Context) RecentQueries {
@@ -1060,8 +1252,13 @@ func (s *Store) GetRecentQueries(ctx context.Context) RecentQueries {
 		for cRows.Next() {
 			var name string
 			if cRows.Scan(&name) == nil {
-				courses = append(courses, RecentCourse{Course: name})
-				seenC[name] = true
+				dsp := normalize.CourseDisplayName(name)
+				ck := normalize.CourseCanonicalKey(name)
+				if ck == "" || seenC[ck] {
+					continue
+				}
+				courses = append(courses, RecentCourse{Course: dsp})
+				seenC[ck] = true
 			}
 		}
 	}
@@ -1069,9 +1266,10 @@ func (s *Store) GetRecentQueries(ctx context.Context) RecentQueries {
 		if len(courses) >= 20 {
 			break
 		}
-		if !seenC[dc.Course] {
+		ck := normalize.CourseCanonicalKey(dc.Course)
+		if !seenC[ck] {
 			courses = append(courses, dc)
-			seenC[dc.Course] = true
+			seenC[ck] = true
 		}
 	}
 	return RecentQueries{Teachers: teachers, Courses: courses}
@@ -1123,27 +1321,34 @@ func (s *Store) CreateTeacher(ctx context.Context, in CreateTeacherInput) (*Teac
 	defer tx.Rollback(ctx)
 
 	py, ini := security.NamePinyin(name)
+	mk := normalize.TeacherMatchKey(name)
+	dsp := normalize.TeacherDisplayName(name)
 	var newTID int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO teachers (
-			tid, name, name_pinyin, name_initials, college,
+			tid, name, match_key, display_name, name_pinyin, name_initials, college,
 			title, department, email, office, research_areas, bio,
 			source, detail_synced, comments_synced
 		)
-		VALUES (nextval('local_teacher_tid_seq'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'local', TRUE, TRUE)
+		VALUES (nextval('local_teacher_tid_seq'), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'local', TRUE, TRUE)
 		RETURNING tid
-	`, name, py, ini, college, title, department, email, office, research, bio).Scan(&newTID)
+	`, name, mk, dsp, py, ini, college, title, department, email, office, research, bio).Scan(&newTID)
 	if err != nil {
 		return nil, false, err
 	}
 
 	for _, cName := range courseList {
+		cKey := normalize.CourseCanonicalKey(cName)
+		cDsp := normalize.CourseDisplayName(cName)
 		var courseID int64
 		err = tx.QueryRow(ctx, `
-			INSERT INTO courses (name, college, source) VALUES ($1, $2, 'local')
-			ON CONFLICT (name) DO UPDATE SET updated_at = now()
+			INSERT INTO courses (name, canonical_key, display_name, college, source) VALUES ($1, $2, $3, $4, 'local')
+			ON CONFLICT (name) DO UPDATE SET
+				canonical_key = EXCLUDED.canonical_key,
+				display_name = EXCLUDED.display_name,
+				updated_at = now()
 			RETURNING id
-		`, cName, college).Scan(&courseID)
+		`, cName, cKey, cDsp, college).Scan(&courseID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1210,16 +1415,20 @@ func (s *Store) CreateOrLinkCourse(ctx context.Context, courseName, code, colleg
 	}
 	defer tx.Rollback(ctx)
 
+	cKey := normalize.CourseCanonicalKey(courseName)
+	cDsp := normalize.CourseDisplayName(courseName)
 	var courseID int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO courses (name, code, college, source)
-		VALUES ($1, $2, $3, 'local')
+		INSERT INTO courses (name, canonical_key, display_name, code, college, source)
+		VALUES ($1, $2, $3, $4, $5, 'local')
 		ON CONFLICT (name) DO UPDATE SET
+			canonical_key = EXCLUDED.canonical_key,
+			display_name = EXCLUDED.display_name,
 			code = COALESCE(NULLIF(EXCLUDED.code, ''), courses.code),
 			college = COALESCE(NULLIF(EXCLUDED.college, ''), courses.college),
 			updated_at = now()
 		RETURNING id
-	`, courseName, code, college).Scan(&courseID)
+	`, courseName, cKey, cDsp, code, college).Scan(&courseID)
 	if err != nil {
 		return nil, err
 	}
@@ -1228,10 +1437,7 @@ func (s *Store) CreateOrLinkCourse(ctx context.Context, courseName, code, colleg
 		_ = tx.QueryRow(ctx, `SELECT name FROM teachers WHERE tid = $1`, *teacherTID).Scan(&teacherName)
 	}
 	if teacherName != "" && teacherTID == nil {
-		var foundTID int64
-		if tx.QueryRow(ctx, `SELECT tid FROM teachers WHERE name = $1 ORDER BY effective_rating_count DESC LIMIT 1`, teacherName).Scan(&foundTID) == nil {
-			teacherTID = &foundTID
-		}
+		teacherTID = lookupTeacherTID(ctx, tx, teacherName)
 	}
 
 	if teacherName != "" {
@@ -1255,7 +1461,7 @@ func (s *Store) CreateOrLinkCourse(ctx context.Context, courseName, code, colleg
 		_ = s.ReportGPA(ctx, courseName, teacherName, teacherTID, *gpa, voterHash)
 	}
 
-	return &CourseHit{ID: courseID, Name: courseName, Code: code, College: college, Source: "local"}, nil
+	return &CourseHit{ID: courseID, Name: normalize.CourseDisplayName(courseName), Code: code, College: college, Source: "local"}, nil
 }
 
 func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, teacherTID *int64, gpa float64, voterHash string) error {
@@ -1274,21 +1480,23 @@ func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, t
 	}
 	defer tx.Rollback(ctx)
 
+	cKey := normalize.CourseCanonicalKey(courseName)
+	cDsp := normalize.CourseDisplayName(courseName)
 	var courseID int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO courses (name, source) VALUES ($1, 'local')
-		ON CONFLICT (name) DO UPDATE SET updated_at = now()
+		INSERT INTO courses (name, canonical_key, display_name, source) VALUES ($1, $2, $3, 'local')
+		ON CONFLICT (name) DO UPDATE SET
+			canonical_key = EXCLUDED.canonical_key,
+			display_name = EXCLUDED.display_name,
+			updated_at = now()
 		RETURNING id
-	`, courseName).Scan(&courseID)
+	`, courseName, cKey, cDsp).Scan(&courseID)
 	if err != nil {
 		return err
 	}
 
 	if teacherTID == nil {
-		var foundTID int64
-		if tx.QueryRow(ctx, `SELECT tid FROM teachers WHERE name = $1 ORDER BY effective_rating_count DESC LIMIT 1`, teacherName).Scan(&foundTID) == nil {
-			teacherTID = &foundTID
-		}
+		teacherTID = lookupTeacherTID(ctx, tx, teacherName)
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -1470,12 +1678,17 @@ func (s *Store) CreateComment(ctx context.Context, tid int64, courseName, conten
 
 	// If user selected/typed a course on this comment, ensure the course is linked to this teacher
 	if courseName != "" {
+		cKey := normalize.CourseCanonicalKey(courseName)
+		cDsp := normalize.CourseDisplayName(courseName)
 		var courseID int64
 		if cErr := tx.QueryRow(ctx, `
-			INSERT INTO courses (name, college, source) VALUES ($1, $2, 'local')
-			ON CONFLICT (name) DO UPDATE SET updated_at = now()
+			INSERT INTO courses (name, canonical_key, display_name, college, source) VALUES ($1, $2, $3, $4, 'local')
+			ON CONFLICT (name) DO UPDATE SET
+				canonical_key = EXCLUDED.canonical_key,
+				display_name = EXCLUDED.display_name,
+				updated_at = now()
 			RETURNING id
-		`, courseName, teacherCollege).Scan(&courseID); cErr == nil {
+		`, courseName, cKey, cDsp, teacherCollege).Scan(&courseID); cErr == nil {
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO teacher_courses (teacher_tid, teacher_name, course_id, course_name, gpa_text, source)
 				VALUES ($1, $2, $3, $4, 'N/A', 'local')

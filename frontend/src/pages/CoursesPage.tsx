@@ -26,10 +26,6 @@ export default function CoursesPage() {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const selectedCourse = (paramName || searchParams.get('course') || '').trim();
-  usePageMeta(
-    selectedCourse ? `${selectedCourse} 课程绩点与任课教师 · 浙江大学 · 查老师 Pro` : '浙江大学课程绩点查询 · 查老师 Pro',
-    selectedCourse ? `查看浙江大学《${selectedCourse}》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。` : '按课程查询浙大不同任课教师的历史平均绩点、标准差和样本量，结合匿名评价辅助选课。'
-  );
   const [query, setQuery] = useState(selectedCourse);
   const [debounced, setDebounced] = useState(selectedCourse);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -127,6 +123,14 @@ export default function CoursesPage() {
     enabled: Boolean(selectedCourse),
     staleTime: 60 * 1000,
   });
+
+  const displayCourse = detail?.course || selectedCourse;
+  const variantCount = detail?.variants?.length ?? 0;
+
+  usePageMeta(
+    displayCourse ? `${displayCourse} 课程绩点与任课教师 · 浙江大学 · 查老师 Pro` : '浙江大学课程绩点查询 · 查老师 Pro',
+    displayCourse ? `查看浙江大学《${displayCourse}》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。` : '按课程查询浙大不同任课教师的历史平均绩点、标准差和样本量，结合匿名评价辅助选课。'
+  );
 
   const sortedRows = (() => {
     if (!detail?.rows) return [];
@@ -263,6 +267,7 @@ export default function CoursesPage() {
                             </div>
                             <span className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                               {idx === activeIdx && <span className="dropdown-enter-kbd">↵</span>}
+                              {c.variantCount && c.variantCount > 1 ? <span className="course-variant-pill">{c.variantCount}版本</span> : null}
                               {c.teacherCount} 师{c.avgGpa ? ` · ${c.avgGpa.toFixed(2)}` : ''}
                             </span>
                           </button>
@@ -308,11 +313,19 @@ export default function CoursesPage() {
             <div className="course-detail-head">
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                 <h1 className="section-title" style={{ fontSize: 18 }}>
-                  {selectedCourse}
+                  {displayCourse}
                 </h1>
                 <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                  {sortedRows.length} 位老师
+                  {variantCount > 1 ? `${sortedRows.length} 条记录` : `${sortedRows.length} 位老师`}
                 </span>
+                {variantCount > 1 && (
+                  <span
+                    className="course-variant-pill"
+                    title={`已归并上游不同符号版本：${detail!.variants!.join(' / ')}`}
+                  >
+                    已归并 {variantCount} 版本
+                  </span>
+                )}
               </div>
 
               <div className="course-detail-controls">
@@ -388,6 +401,11 @@ export default function CoursesPage() {
                         <div className="gpa-row-title">
                           <span className="gpa-row-teacher">{row.teacher}</span>
                           {row.college && <span className="gpa-row-college">{row.college}</span>}
+                          {row.variant && (
+                            <span className="course-variant-pill" title={`上游原课程名：${row.variant}`}>
+                              {row.variant}
+                            </span>
+                          )}
                         </div>
                         <div className="gpa-row-meta">
                           <span className="tabular">{row.count ? `${row.count} 人` : '样本未知'}</span>

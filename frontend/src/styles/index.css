@@ -2805,6 +2805,24 @@ html[data-theme='dark'] .dynamic-island-toast {
   min-width: 0;
 }
 
+.course-variant-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
 .gpa-row-meta {
   display: flex;
   align-items: center;

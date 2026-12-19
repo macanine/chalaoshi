@@ -78,8 +78,9 @@ type CommentPage struct {
 }
 
 type CourseDetail struct {
-	Course string             `json:"course"`
-	Rows   []CourseTeacherRow `json:"rows"`
+	Course   string             `json:"course"`
+	Variants []string           `json:"variants,omitempty"`
+	Rows     []CourseTeacherRow `json:"rows"`
 }
 
 type CourseList struct {
@@ -188,6 +189,7 @@ type CourseHit struct {
 	Code         string   `json:"code,omitempty"`
 	College      string   `json:"college,omitempty"`
 	TeacherCount int      `json:"teacherCount"`
+	VariantCount int      `json:"variantCount,omitempty"`
 	AvgGPA       *float64 `json:"avgGpa,omitempty"`
 	Source       string   `json:"source"`
 }
@@ -205,6 +207,7 @@ type CourseTeacherRow struct {
 	GPAStd       *float64 `json:"gpaStd,omitempty"`
 	Count        string   `json:"count"`
 	SampleCount  int      `json:"sampleCount"`
+	Variant      string   `json:"variant,omitempty"`
 	Source       string   `json:"source"`
 }
 

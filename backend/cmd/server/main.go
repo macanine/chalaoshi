@@ -24,7 +24,7 @@ import (
 func main() {
 	cfg := config.Load()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// High-concurrency PostgreSQL connection pool
@@ -49,6 +49,12 @@ func main() {
 	}
 	if err := db.Migrate(ctx, migrations.InitSQL); err != nil {
 		log.Fatalf("migrate postgres: %v", err)
+	}
+	if rep, err := db.BackfillNormalization(ctx); err != nil {
+		log.Printf("[db] normalization backfill warning: %v", err)
+	} else if rep.CoursesUpdated > 0 || rep.TeachersUpdated > 0 || rep.TeacherCoursesLink > 0 || rep.TeacherCoursesMerge > 0 || rep.RecentCoursesMerged != 0 {
+		log.Printf("[db] normalization backfill: courses=%d teachers=%d linked_tc=%d merged_tc=%d merged_recent=%d",
+			rep.CoursesUpdated, rep.TeachersUpdated, rep.TeacherCoursesLink, rep.TeacherCoursesMerge, rep.RecentCoursesMerged)
 	}
 	log.Println("[db] PostgreSQL connected and schema verified")
 	var campusKey string

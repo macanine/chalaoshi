@@ -107,6 +107,7 @@ export interface CourseHit {
   code?: string;
   college?: string;
   teacherCount: number;
+  variantCount?: number;
   avgGpa?: number | null;
   source: string;
 }
@@ -124,11 +125,13 @@ export interface CourseTeacherRow {
   gpaStd?: number | null;
   count: string;
   sampleCount: number;
+  variant?: string;
   source: string;
 }
 
 export interface CourseDetailResult {
   course: string;
+  variants?: string[];
   rows: CourseTeacherRow[];
 }
 

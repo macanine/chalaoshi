@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"chalaoshi-backend/internal/normalize"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -19,14 +21,33 @@ func (s *Store) PageSummary(ctx context.Context, tid int64, course string) (Page
 	var err error
 	if tid > 0 {
 		err = s.pool.QueryRow(ctx, `
-			SELECT name, college, effective_comment_count,
-				ARRAY(SELECT course_name FROM teacher_courses WHERE teacher_tid = $1 ORDER BY sample_count DESC, course_name LIMIT 5)
+			SELECT COALESCE(NULLIF(display_name, ''), name), college, effective_comment_count,
+				ARRAY(
+					SELECT DISTINCT COALESCE(NULLIF(c.display_name, ''), tc.course_name)
+					FROM teacher_courses tc
+					LEFT JOIN courses c ON c.id = tc.course_id
+					WHERE tc.teacher_tid = $1
+					LIMIT 5
+				)
 			FROM teachers WHERE tid = $1`, tid).Scan(&summary.Name, &summary.College, &summary.Comments, &summary.Related)
 	} else {
+		ck := normalize.CourseCanonicalKey(course)
 		err = s.pool.QueryRow(ctx, `
-			SELECT name, college,
-				ARRAY(SELECT teacher_name FROM teacher_courses WHERE course_name = $1 ORDER BY sample_count DESC, teacher_name LIMIT 5)
-			FROM courses WHERE name = $1`, course).Scan(&summary.Name, &summary.College, &summary.Related)
+			SELECT
+				COALESCE(NULLIF(MAX(CASE WHEN c.display_name <> '' THEN c.display_name END), ''), $2),
+				COALESCE(MAX(NULLIF(c.college, '')), ''),
+				ARRAY(
+					SELECT tc.teacher_name
+					FROM teacher_courses tc
+					JOIN courses c2 ON c2.id = tc.course_id
+					WHERE ($1 <> '' AND c2.canonical_key = $1) OR c2.name = $2
+					GROUP BY tc.teacher_name
+					ORDER BY MAX(tc.sample_count) DESC, tc.teacher_name
+					LIMIT 5
+				)
+			FROM courses c
+			WHERE ($1 <> '' AND c.canonical_key = $1) OR c.name = $2
+			HAVING COUNT(*) > 0`, ck, course).Scan(&summary.Name, &summary.College, &summary.Related)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return summary, ErrNotFound
@@ -43,7 +64,14 @@ func (s *Store) SitemapEntries(ctx context.Context) ([]SitemapEntry, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT 'teacher', tid::text FROM teachers WHERE tid > 0 AND name <> ''
 		UNION ALL
-		SELECT 'course', name FROM courses WHERE char_length(name) BETWEEN 1 AND 80 AND name NOT IN ('.', '..')
+		SELECT 'course', dname FROM (
+			SELECT DISTINCT ON (COALESCE(NULLIF(canonical_key, ''), name))
+				COALESCE(NULLIF(display_name, ''), name) AS dname
+			FROM courses
+			WHERE char_length(COALESCE(NULLIF(display_name, ''), name)) BETWEEN 1 AND 80
+			  AND name NOT IN ('.', '..')
+			ORDER BY COALESCE(NULLIF(canonical_key, ''), name), id ASC
+		) dedup_courses
 		ORDER BY 1, 2`)
 	if err != nil {
 		return nil, err

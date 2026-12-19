@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"chalaoshi-backend/internal/cache"
+	"chalaoshi-backend/internal/normalize"
 	"chalaoshi-backend/internal/store"
 )
 
@@ -193,15 +194,19 @@ func (s *Server) bootComments(ctx context.Context, tid int64) *store.CommentPage
 }
 
 func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDetail {
-	key := "course:" + course + ":boot"
-	rows, err := cache.GetOrLoad(ctx, s.cache, key, 15*time.Second, 0, func(ctx context.Context) ([]store.CourseTeacherRow, error) {
-		rows, _, err := s.db.GetCourseTeachers(ctx, course)
-		return rows, err
+	ck := normalize.CourseCanonicalKey(course)
+	if ck == "" {
+		ck = course
+	}
+	key := "course:" + ck + ":boot"
+	detail, err := cache.GetOrLoad(ctx, s.cache, key, 15*time.Second, 0, func(ctx context.Context) (store.CourseDetail, error) {
+		d, _, err := s.db.GetCourseDetail(ctx, course)
+		return d, err
 	})
-	if err != nil || len(rows) == 0 {
+	if err != nil || len(detail.Rows) == 0 {
 		return nil
 	}
-	return &store.CourseDetail{Course: course, Rows: rows}
+	return &detail
 }
 
 func (s *Server) bootCourseList(ctx context.Context) *store.CourseList {
@@ -291,8 +296,12 @@ func (s *Server) page(r *http.Request) (pageInfo, int) {
 			if course == "" || !utf8.ValidString(course) || utf8.RuneCountInString(course) > 80 || strings.Contains(strings.TrimPrefix(r.URL.EscapedPath(), "/course/"), "/") {
 				return pageInfo{}, 404
 			}
-			info.Canonical = info.Origin + coursePath(course)
-			key = "course:" + course + ":summary"
+			ck := normalize.CourseCanonicalKey(course)
+			if ck == "" {
+				ck = course
+			}
+			info.Canonical = info.Origin + coursePath(normalize.CourseDisplayName(course))
+			key = "course:" + ck + ":summary"
 		}
 		summary, err := cache.GetOrLoad(r.Context(), s.cache, key, 5*time.Minute, 0, func(ctx context.Context) (store.PageSummary, error) {
 			return s.db.PageSummary(ctx, tid, course)
