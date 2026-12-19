@@ -85,37 +85,19 @@ export function HeroBrandLockup({
   showPro?: boolean;
 }) {
   return (
-    <motion.div
-      className="hero-lockup"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.52, ease: [0.22, 1, 0.36, 1] }}
-    >
+    <div className="hero-lockup">
       <motion.span
         className="hero-zju-wrap"
-        initial={{ opacity: 0, x: -6 }}
-        animate={{ opacity: 1, x: 0 }}
         whileHover={{ scale: 1.02 }}
-        transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
       >
         <ZjuLogo className="hero-zju-svg" />
       </motion.span>
-      <motion.span
-        className="hero-lockup-divider"
-        aria-hidden="true"
-        initial={{ scaleY: 0, opacity: 0 }}
-        animate={{ scaleY: 1, opacity: 1 }}
-        transition={{ duration: 0.38, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-      />
-      <motion.h1
-        className="hero-wordmark"
-        initial={{ opacity: 0, x: 6 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.48, delay: 0.06, ease: [0.22, 1, 0.36, 1] }}
-      >
+      <span className="hero-lockup-divider" aria-hidden="true" />
+      <h1 className="hero-wordmark">
         <span>{title}</span>
         {showPro && <ProBadge size="lg" />}
-      </motion.h1>
-    </motion.div>
+      </h1>
+    </div>
   );
 }

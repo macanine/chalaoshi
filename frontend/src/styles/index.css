@@ -146,6 +146,9 @@ body {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme-ready] body {
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
@@ -532,7 +535,7 @@ html[data-theme='dark'] .pro-badge {
   color: var(--ink-secondary);
   border: 1px solid transparent;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
   white-space: nowrap;
 }
 
@@ -2550,7 +2553,7 @@ html[data-theme='dark'] .dynamic-island-toast {
   border-radius: var(--r-md);
   background: var(--surface);
   border: 1px solid var(--border);
-  transition: all 0.16s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
 .course-name {

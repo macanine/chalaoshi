@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { api } from './lib/api';
@@ -26,8 +26,21 @@ import AddEntityModal from './components/AddEntityModal';
 import HomePage from './pages/HomePage';
 import TeacherDetailPage from './pages/TeacherDetailPage';
 import CoursesPage from './pages/CoursesPage';
-import DocsPage from './pages/DocsPage';
-import AdminPage from './pages/AdminPage';
+
+const DocsPage = lazy(() => import('./pages/DocsPage'));
+const AdminPage = lazy(() => import('./pages/AdminPage'));
+
+function RouteFallback() {
+  return (
+    <div className="container" style={{ paddingTop: 24 }}>
+      <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="skeleton" style={{ width: 140, height: 22 }} />
+        <div className="skeleton" style={{ width: '65%', height: 14 }} />
+        <div className="skeleton" style={{ width: '100%', height: 64, marginTop: 4 }} />
+      </div>
+    </div>
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -190,8 +203,22 @@ function Shell() {
           <Route path="/teacher/:tid" element={<TeacherDetailPage />} />
           <Route path="/course" element={<CoursesPage />} />
           <Route path="/course/:name" element={<CoursesPage />} />
-          <Route path="/docs" element={<DocsPage />} />
-          <Route path="/_ops" element={<AdminPage />} />
+          <Route
+            path="/docs"
+            element={
+              <Suspense fallback={<RouteFallback />}>
+                <DocsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/_ops"
+            element={
+              <Suspense fallback={<RouteFallback />}>
+                <AdminPage />
+              </Suspense>
+            }
+          />
           <Route
             path="*"
             element={<div className="container"><h1>页面未找到</h1><Link to="/">返回首页</Link></div>}

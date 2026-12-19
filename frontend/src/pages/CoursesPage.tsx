@@ -161,7 +161,7 @@ export default function CoursesPage() {
         <div className="container hero-content">
           {!selectedCourse && <HeroBrandLockup title="查绩点" />}
 
-          <motion.div
+          <div
             className="super-search-wrap"
             ref={wrapRef}
             onBlur={(e) => {
@@ -169,9 +169,6 @@ export default function CoursesPage() {
                 setDropdownOpen(false);
               }
             }}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.42, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
           >
             <form
               className="super-search-box"
@@ -284,15 +281,10 @@ export default function CoursesPage() {
                 </motion.div>
               )}
             </AnimatePresence>
-          </motion.div>
+          </div>
 
           {!selectedCourse && recent && recent.courses.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.42, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-              className="recent-strip"
-            >
+            <div className="recent-strip">
               <span className="recent-strip-label">热门课程</span>
               {recent.courses.slice(0, 6).map((item, idx) => (
                 <Link
@@ -304,7 +296,7 @@ export default function CoursesPage() {
                   {item.course}
                 </Link>
               ))}
-            </motion.div>
+            </div>
           )}
         </div>
         {!selectedCourse && <HeroHorizon label="探索热门课程绩点" />}

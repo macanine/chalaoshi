@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -41,9 +41,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const dark = mode === 'system' ? systemDark : mode === 'dark';
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = dark ? 'dark' : 'light';
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    const meta =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])') ??
+      document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = dark ? '#0D0E11' : '#FAF9F6';
+    if (!meta.isConnected) document.head.appendChild(meta);
   }, [dark]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      document.documentElement.setAttribute('data-theme-ready', '1');
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   const setMode = (next: ThemeMode) => {
     setModeState(next);

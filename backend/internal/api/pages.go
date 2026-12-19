@@ -324,7 +324,7 @@ var pageHead = template.Must(template.New("head").Parse(`<title>{{.Title}}</titl
 <meta name="twitter:card" content="summary">
 <script type="application/ld+json">{{.Schema}}</script>{{end}}`))
 
-var pageBody = template.Must(template.New("body").Parse(`<main class="container"><h1>{{.Title}}</h1><p>{{.Description}}</p>
+var pageBody = template.Must(template.New("body").Parse(`<main class="container ssr-fallback"><h1>{{.Title}}</h1><p>{{.Description}}</p>
 <nav><a href="/">查老师</a> · <a href="/course">查绩点</a> · <a href="/docs">开放 API</a></nav>
 {{range .Links}}<a href="{{.Path}}">{{.Text}}</a> {{end}}</main>`))
 

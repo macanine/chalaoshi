@@ -240,7 +240,7 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
           {!isFiltering && <HeroBrandLockup />}
 
           {/* Super Search */}
-          <motion.div
+          <div
             className="super-search-wrap"
             ref={wrapRef}
             onBlur={(e) => {
@@ -248,9 +248,6 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
                 setDropdownOpen(false);
               }
             }}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.42, delay: 0.06, ease: [0.22, 1, 0.36, 1] }}
           >
             <form className="super-search-box" onSubmit={onSubmit} role="search">
               <Search size={18} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
@@ -454,34 +451,23 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
                 </motion.div>
               )}
             </AnimatePresence>
-          </motion.div>
+          </div>
 
           {/* Quiet inline recent strip under search */}
           {!isFiltering && recent && recent.teachers.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.44, delay: 0.14, ease: [0.22, 1, 0.36, 1] }}
-              className="recent-strip"
-            >
+            <div className="recent-strip">
               <span className="recent-strip-label">最近常查</span>
               {recent.teachers.slice(0, 7).map((item, idx) => (
-                <motion.div
+                <Link
                   key={`${item.name}-${idx}`}
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, delay: 0.16 + idx * 0.025, ease: [0.22, 1, 0.36, 1] }}
+                  to={item.tid ? `/teacher/${item.tid}` : `/?q=${encodeURIComponent(item.name)}`}
+                  className="chip"
+                  style={{ height: 28, padding: '0 11px', fontSize: 12 }}
                 >
-                  <Link
-                    to={item.tid ? `/teacher/${item.tid}` : `/?q=${encodeURIComponent(item.name)}`}
-                    className="chip"
-                    style={{ height: 28, padding: '0 11px', fontSize: 12 }}
-                  >
-                    {item.name}
-                  </Link>
-                </motion.div>
+                  {item.name}
+                </Link>
               ))}
-            </motion.div>
+            </div>
           )}
         </div>
 
@@ -624,7 +610,7 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
               </button>
             </div>
 
-            <AnimatePresence mode="wait">
+            <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={discoverTab}
                 initial={{ opacity: 0, y: 6 }}

@@ -1,5 +1,5 @@
 import { ChevronsDown } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
+import { useReducedMotion } from 'motion/react';
 
 function formatMetric(value?: number): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -71,12 +71,9 @@ export default function HeroHorizon({
         />
       </svg>
       <div className="discover-pull-row">
-        <motion.a
+        <a
           href="#discover"
           className="discover-pull-bar"
-          initial={reduceMotion ? false : { opacity: 0, y: 5 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.44, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
           onClick={(event) => {
             event.preventDefault();
             document.getElementById('discover')?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth' });
@@ -84,18 +81,13 @@ export default function HeroHorizon({
         >
           {label}
           <ChevronsDown size={14} className="discover-pull-chevron" aria-hidden="true" />
-        </motion.a>
+        </a>
         {showStats && (
-          <motion.div
-            className="discover-stats tabular"
-            initial={reduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.4, delay: 0.24 }}
-          >
+          <div className="discover-stats tabular">
             <span>访问数 <strong>{visitsText}</strong></span>
             <span className="discover-stats-sep" aria-hidden="true">·</span>
             <span>查询数 <strong>{queriesText}</strong></span>
-          </motion.div>
+          </div>
         )}
       </div>
     </div>
