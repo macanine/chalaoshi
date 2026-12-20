@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -23,9 +23,9 @@ const scopes = [
 type Scope = typeof scopes[number]['id'];
 
 type FlatItem =
-  | { kind: 'teacher'; tid: string; title: string; sub: string; score: string }
-  | { kind: 'course'; name: string; title: string; sub: string }
-  | { kind: 'college'; name: string; title: string };
+  | { kind: 'teacher'; key: string; tid: string; title: string; sub: string; score: string }
+  | { kind: 'course'; key: string; name: string; title: string; sub: string }
+  | { kind: 'college'; key: string; name: string; title: string };
 
 function previewCount() {
   const height = window.visualViewport?.height ?? window.innerHeight;
@@ -45,17 +45,21 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const [composing, setComposing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Debounce, but never while an IME composition is in flight (pinyin letters are not a query).
   useEffect(() => {
+    if (composing) return;
     const t = setTimeout(() => setDebounced(query.trim()), 160);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, composing]);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
       setDebounced('');
+      setComposing(false);
       setSelection(null);
       setActiveIdx(0);
       return;
@@ -76,25 +80,30 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
   }, [open]);
 
   const coursesOnly = scope === 'course';
-  const ready = query.trim() === debounced;
-  const { data, isFetching, isError } = useQuery({
+  // Keep the previous results on screen while the next keystroke is debouncing / in flight.
+  const { data, isFetching, isError, refetch } = useQuery({
     queryKey: ['cmd-suggest', debounced, coursesOnly],
-    queryFn: async () => {
-      if (!coursesOnly) return api.suggest({ q: debounced, limit: 8 });
-      const { courses } = await api.listCourses(debounced, 12);
+    queryFn: async ({ signal }) => {
+      if (!coursesOnly) return api.suggest({ q: debounced, limit: 8 }, { signal });
+      const { courses } = await api.listCourses(debounced, 12, { signal });
       return { teachers: [], courses, colleges: [] };
     },
-    enabled: open && ready,
+    enabled: open,
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
 
   const flatItems = useMemo<FlatItem[]>(() => {
-    if (!data || !ready) return [];
+    if (!data) return [];
     const list: FlatItem[] = [];
-    const mixed = scope === 'all' && data.teachers.length > 0 && data.courses.length > 0;
-    for (const teacher of data.teachers.slice(0, mixed ? preview : 8)) {
+    // Placeholder data may come from another scope; never leak teachers/colleges into the course-only view.
+    const teachers = coursesOnly ? [] : data.teachers;
+    const colleges = coursesOnly ? [] : data.colleges;
+    const mixed = scope === 'all' && teachers.length > 0 && data.courses.length > 0;
+    for (const teacher of teachers.slice(0, mixed ? preview : 8)) {
       list.push({
         kind: 'teacher',
+        key: `t-${teacher.tid}`,
         tid: teacher.tid,
         title: teacher.name,
         sub: teacher.college || '浙江大学',
@@ -105,22 +114,23 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
       for (const course of data.courses.slice(0, mixed ? preview : 12)) {
         list.push({
           kind: 'course',
+          key: `c-${course.id}`,
           name: course.name,
           title: course.name,
           sub: `${course.teacherCount} 位老师${course.avgGpa != null ? ` · 均绩 ${course.avgGpa.toFixed(2)}` : ''}`,
         });
       }
     }
-    for (const college of data.colleges) {
-      list.push({ kind: 'college', name: college, title: college });
+    for (const college of colleges) {
+      list.push({ kind: 'college', key: `col-${college}`, name: college, title: college });
     }
     return list;
-  }, [data, scope, ready, preview]);
+  }, [data, scope, coursesOnly, preview]);
 
   useEffect(() => {
     setActiveIdx(0);
     listRef.current?.scrollTo(0, 0);
-  }, [scope, debounced, preview]);
+  }, [scope, debounced, preview, data]);
 
   function selectItem(item: FlatItem) {
     onClose();
@@ -204,6 +214,11 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
                   setQuery(e.target.value);
                   setActiveIdx(0);
                 }}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={(e) => {
+                  setQuery(e.currentTarget.value);
+                  setComposing(false);
+                }}
                 aria-label="输入搜索关键词"
                 maxLength={60}
                 placeholder={scopes.find((item) => item.id === scope)?.placeholder}
@@ -255,7 +270,18 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
             <div className="command-list" ref={listRef} data-scope={scope}>
               {flatItems.length === 0 && (
                 <p className="command-message" role="status">
-                  {!ready || isFetching ? '正在检索…' : isError ? '检索失败，请稍后重试' : '没有匹配结果，试试其他关键词或搜索范围'}
+                  {isError && !data ? (
+                    <>
+                      检索失败，请稍后重试{' '}
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refetch()} disabled={isFetching}>
+                        重试
+                      </button>
+                    </>
+                  ) : !data ? (
+                    '正在检索…'
+                  ) : (
+                    '没有匹配结果，试试其他关键词或搜索范围'
+                  )}
                 </p>
               )}
 
@@ -264,7 +290,7 @@ export default function CommandPalette({ open, onClose, onOpenAdd }: Props) {
                 const showGroup = item.kind !== prevKind && (scope === 'all' || item.kind === 'college');
                 const groupLabel = item.kind === 'teacher' ? '老师' : item.kind === 'course' ? '课程绩点' : '学院';
                 return (
-                  <div key={`${item.kind}-${item.title}-${idx}`} data-kind={item.kind}>
+                  <div key={item.key} data-kind={item.kind}>
                     {showGroup && (
                       <div className="dropdown-group-label">
                         {groupLabel}

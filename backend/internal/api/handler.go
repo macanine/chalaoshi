@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +34,7 @@ type Server struct {
 	readRL    *cache.RateLimiter
 	writeRL   *cache.RateLimiter
 	eventCh   chan telemetryEvent
+	bgSem     chan struct{}
 	startedAt time.Time
 }
 
@@ -58,6 +59,7 @@ func NewServer(
 		readRL:    cache.NewRateLimiter(50000, time.Minute),
 		writeRL:   cache.NewRateLimiter(20000, time.Minute),
 		eventCh:   make(chan telemetryEvent, 2048),
+		bgSem:     make(chan struct{}, 32),
 		startedAt: time.Now(),
 	}
 	s.startTelemetryWorker()
@@ -139,7 +141,28 @@ func (s *Server) Routes() http.Handler {
 		mux.Handle("/", s.spaHandler(s.cfg.StaticDir))
 	}
 
-	return s.corsMiddleware(mux)
+	// recover (outermost, so even a panic in CORS/timeout/gzip is a clean 500) -> CORS -> request
+	// deadline -> gzip -> routes.
+	return s.recoverMiddleware(s.corsMiddleware(timeoutMiddleware(gzipMiddleware(mux))))
+}
+
+// background runs fn on a short-lived goroutine with its own 2s deadline, for best-effort
+// bookkeeping (view counters, "recent" lists) that must not delay or fail the response. Work is
+// dropped when too many such jobs are already in flight, so a slow database cannot make the
+// process accumulate unbounded goroutines.
+func (s *Server) background(fn func(ctx context.Context)) {
+	select {
+	case s.bgSem <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-s.bgSem }()
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		fn(ctx)
+	}()
 }
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
@@ -263,7 +286,11 @@ func (s *Server) handleUpstreamError(w http.ResponseWriter, err error) {
 		s.writeError(w, http.StatusNotFound, "not_found", "未找到对应记录")
 		return
 	}
-	s.writeError(w, http.StatusInternalServerError, "internal_error", "服务器内部错误")
+	status, code, msg, logIt := classifyError(err)
+	if logIt {
+		log.Printf("[api] request failed: %v", err)
+	}
+	s.writeError(w, status, code, msg)
 }
 
 // --- V1 Endpoints (100% Backward Compatible) ---
@@ -307,7 +334,7 @@ func (s *Server) handleV1Search(w http.ResponseWriter, r *http.Request) {
 	s.recordEvent(r, "search", q, q)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"query":    q,
-		"teachers": teachers,
+		"teachers": store.NonNilTeacherHits(teachers),
 	})
 }
 
@@ -374,14 +401,13 @@ func (s *Server) handleV1Teacher(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.recordEvent(r, "teacher", detail.TID, detail.Name)
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		s.db.IncrementTeacherView(bgCtx, tid)
-		s.db.RecordRecentTeacher(bgCtx, tid, detail.Name, detail.College)
-	}()
+	name, college := detail.Name, detail.College
+	s.background(func(ctx context.Context) {
+		s.db.IncrementTeacherView(ctx, tid)
+		s.db.RecordRecentTeacher(ctx, tid, name, college)
+	})
 
-	s.writeJSON(w, http.StatusOK, store.TeacherDetailV1{
+	s.writeJSON(w, http.StatusOK, (&store.TeacherDetailV1{
 		TID:          detail.TID,
 		Name:         detail.Name,
 		College:      detail.College,
@@ -390,7 +416,7 @@ func (s *Server) handleV1Teacher(w http.ResponseWriter, r *http.Request) {
 		RollCallRate: detail.RollCallRate,
 		CommentCount: strconv.Itoa(detail.CommentCount),
 		Courses:      detail.Courses,
-	})
+	}).Normalize())
 }
 
 func (s *Server) handleV1Comments(w http.ResponseWriter, r *http.Request) {
@@ -446,14 +472,19 @@ func (s *Server) ensureCommentsSynced(ctx context.Context, tid int64) error {
 	if tid >= 1000000 || !s.syncer.Enabled() {
 		return nil
 	}
-	commentsSynced, lastSyncedAt, err := s.db.GetTeacherSyncState(ctx, tid)
-	if err != nil {
-		return err
-	}
-	if !commentsSynced || s.syncer.IsStale(lastSyncedAt) {
-		s.syncer.EnqueueComments(tid)
-	}
-	return nil
+	// Checked at most once a minute per teacher: this runs on every comments page request and the
+	// result only decides whether to enqueue a (deduplicated) background sync.
+	_, err := cache.GetOrLoad(ctx, s.cache, fmt.Sprintf("sync:chk:%d", tid), time.Minute, 0, func(ctx context.Context) (bool, error) {
+		commentsSynced, lastSyncedAt, err := s.db.GetTeacherSyncState(ctx, tid)
+		if err != nil {
+			return false, err
+		}
+		if !commentsSynced || s.syncer.IsStale(lastSyncedAt) {
+			s.syncer.EnqueueComments(tid)
+		}
+		return true, nil
+	})
+	return err
 }
 
 func (s *Server) handleV1GPA(w http.ResponseWriter, r *http.Request) {
@@ -473,11 +504,8 @@ func (s *Server) handleV1GPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(detail.Rows) > 0 {
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			s.db.RecordRecentCourse(bgCtx, detail.Course)
-		}()
+		course := detail.Course
+		s.background(func(ctx context.Context) { s.db.RecordRecentCourse(ctx, course) })
 	}
 
 	v1 := make([]store.GPARowV1, 0, len(detail.Rows))
@@ -531,12 +559,17 @@ func (s *Server) handleRecent(w http.ResponseWriter, r *http.Request) {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, res)
+	s.writeJSON(w, http.StatusOK, res.Normalize())
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dbOK := s.db.Ping(r.Context()) == nil
-	stats, _ := s.db.GetStats(r.Context())
+	// Counts come from the shared 30s stats cache: health is polled (container healthchecks,
+	// monitors) and must not run five table scans per call.
+	var stats store.SiteStats
+	if dbOK {
+		stats, _ = s.siteStats(r.Context())
+	}
 	resp := map[string]any{
 		"ok":          dbOK,
 		"uptimeSec":   int(time.Since(s.startedAt).Seconds()),
@@ -554,16 +587,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			resp["probe"] = map[string]any{"ok": false, "error": err.Error()}
 		}
 	}
-	s.writeJSON(w, http.StatusOK, resp)
+	status := http.StatusOK
+	if !dbOK {
+		status = http.StatusServiceUnavailable // so container/LB health checks actually notice
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.writeJSON(w, status, resp)
 }
 
-// --- V2 Enhanced Read Endpoints ---
+func (s *Server) siteStats(ctx context.Context) (store.SiteStats, error) {
+	return cache.GetOrLoad(ctx, s.cache, "stats", 30*time.Second, 2*time.Minute, s.db.GetStats)
+}
 
 func (s *Server) handleV2Config(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	stats, _ := cache.GetOrLoad(r.Context(), s.cache, "stats", 30*time.Second, 2*time.Minute, func(ctx context.Context) (store.SiteStats, error) {
-		return s.db.GetStats(ctx)
-	})
+	stats, _ := s.siteStats(r.Context())
 	ip := security.ClientIP(r, s.cfg.TrustProxy)
 	onCampus := s.zjuIP.Allows(ip)
 	verified := s.verifyCampus(w, r, onCampus)
@@ -588,7 +626,7 @@ func (s *Server) handleV2Announcements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
-		"announcements": items,
+		"announcements": store.NonNilAnnouncements(items),
 	})
 }
 
@@ -600,7 +638,10 @@ func (s *Server) handleV2Discover(w http.ResponseWriter, r *http.Request) {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, res)
+	if res == nil {
+		res = &store.DiscoverResult{}
+	}
+	s.writeJSON(w, http.StatusOK, res.Normalize())
 }
 
 func (s *Server) handleV2Suggest(w http.ResponseWriter, r *http.Request) {
@@ -614,26 +655,24 @@ func (s *Server) handleV2Suggest(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid_param", "搜索关键词过长")
 		return
 	}
+	if len([]rune(college)) > 60 || len(sort) > 24 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "筛选参数过长")
+		return
+	}
 
-	teachers, err := s.db.SearchTeachers(r.Context(), store.SearchFilter{
+	teachers, err := s.searchTeachersCached(r.Context(), store.SearchFilter{
 		Query:    q,
 		College:  college,
 		Sort:     sort,
 		MinScore: minScore,
 		Limit:    limit,
-	})
+	}, q != "" && college == "" && minScore == 0)
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	// If local search found nothing for a specific query without filters, try upstream once
-	if len(teachers) == 0 && q != "" && college == "" && minScore == 0 && s.syncer.Enabled() {
-		if _, upErr := s.syncer.SyncSearchNow(r.Context(), q); upErr == nil {
-			teachers, _ = s.db.SearchTeachers(r.Context(), store.SearchFilter{Query: q, Sort: sort, Limit: limit})
-		}
-	}
 
-	courses, err := s.db.SearchCourses(r.Context(), q, 8)
+	courses, err := s.searchCoursesCached(r.Context(), q, 8)
 	if err != nil {
 		courses = []store.CourseHit{}
 	}
@@ -657,11 +696,43 @@ func (s *Server) handleV2Suggest(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		s.recordEvent(r, "search", q, q)
 	}
-	s.writeJSON(w, http.StatusOK, store.SuggestResult{
+	s.writeJSON(w, http.StatusOK, (&store.SuggestResult{
 		Teachers: teachers,
 		Courses:  courses,
 		Colleges: matchedColleges,
+	}).Normalize())
+}
+
+// searchTeachersCached is the shared, singleflighted, short-TTL path for interactive teacher
+// search/browse (suggest-as-you-type and list endpoints). With upstreamFallback, an empty local
+// result triggers one upstream search+persist; the (possibly still empty) result is cached so a
+// typo cannot hammer the upstream. Keys live under "search:" so community writes invalidate them.
+func (s *Server) searchTeachersCached(ctx context.Context, f store.SearchFilter, upstreamFallback bool) ([]store.TeacherHit, error) {
+	key := fmt.Sprintf("search:t:%d:%d:%q:%q:%q:%g:%t", f.Limit, f.Offset, f.Sort, f.College, f.Query, f.MinScore, upstreamFallback)
+	hits, err := cache.GetOrLoad(ctx, s.cache, key, 20*time.Second, 0, func(ctx context.Context) ([]store.TeacherHit, error) {
+		local, err := s.db.SearchTeachers(ctx, f)
+		if err != nil || len(local) > 0 || !upstreamFallback || !s.syncer.Enabled() {
+			return local, err
+		}
+		if _, upErr := s.syncer.SyncSearchNow(ctx, f.Query); upErr != nil {
+			return local, nil
+		}
+		again := f
+		again.College, again.MinScore = "", 0
+		if fresh, sErr := s.db.SearchTeachers(ctx, again); sErr == nil {
+			return fresh, nil
+		}
+		return local, nil
 	})
+	return store.NonNilTeacherHits(hits), err
+}
+
+func (s *Server) searchCoursesCached(ctx context.Context, q string, limit int) ([]store.CourseHit, error) {
+	key := fmt.Sprintf("search:c:%d:%s", limit, q)
+	hits, err := cache.GetOrLoad(ctx, s.cache, key, 30*time.Second, 0, func(ctx context.Context) ([]store.CourseHit, error) {
+		return s.db.SearchCourses(ctx, q, limit)
+	})
+	return store.NonNilCourseHits(hits), err
 }
 
 func (s *Server) handleV2ListTeachers(w http.ResponseWriter, r *http.Request) {
@@ -671,23 +742,22 @@ func (s *Server) handleV2ListTeachers(w http.ResponseWriter, r *http.Request) {
 	minScore, _ := strconv.ParseFloat(r.URL.Query().Get("minScore"), 64)
 	limit := parseIntParam(r.URL.Query().Get("limit"), 24, 1, 100)
 	offset := parseIntParam(r.URL.Query().Get("offset"), 0, 0, 50000)
+	if len([]rune(q)) > 60 || len([]rune(college)) > 60 || len(sort) > 24 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "搜索参数过长")
+		return
+	}
 
-	teachers, err := s.db.SearchTeachers(r.Context(), store.SearchFilter{
+	teachers, err := s.searchTeachersCached(r.Context(), store.SearchFilter{
 		Query:    q,
 		College:  college,
 		Sort:     sort,
 		MinScore: minScore,
 		Limit:    limit,
 		Offset:   offset,
-	})
+	}, q != "" && college == "" && minScore == 0 && offset == 0)
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
-	}
-	if len(teachers) == 0 && q != "" && college == "" && minScore == 0 && offset == 0 && s.syncer.Enabled() {
-		if _, upErr := s.syncer.SyncSearchNow(r.Context(), q); upErr == nil {
-			teachers, _ = s.db.SearchTeachers(r.Context(), store.SearchFilter{Query: q, Sort: sort, Limit: limit})
-		}
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"teachers": teachers,
@@ -703,20 +773,31 @@ func (s *Server) handleV2TeacherDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tid = s.db.ResolveTeacherTID(r.Context(), tid)
-	vh := s.voterHash(r)
-	detail, err := s.loadTeacherLocalFirst(r.Context(), tid, vh)
+	// The expensive, viewer-independent part is cached briefly (and singleflighted) as a value type
+	// so concurrent singleflight waiters never share a pointer; only the viewer's own rating is
+	// looked up and attached per request.
+	detail, err := cache.GetOrLoad(r.Context(), s.cache, fmt.Sprintf("teacher:%d:v2", tid), 15*time.Second, 0, func(ctx context.Context) (store.TeacherDetailV2, error) {
+		v, lErr := s.loadTeacherLocalFirst(ctx, tid, "")
+		if lErr != nil {
+			return store.TeacherDetailV2{}, lErr
+		}
+		if v == nil {
+			return store.TeacherDetailV2{}, store.ErrNotFound
+		}
+		return *v.Normalize(), nil
+	})
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
 	}
+	detail.ViewerRating = s.db.GetViewerRating(r.Context(), tid, s.voterHash(r))
 	s.recordEvent(r, "teacher", detail.TID, detail.Name)
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		s.db.IncrementTeacherView(bgCtx, tid)
-		s.db.RecordRecentTeacher(bgCtx, tid, detail.Name, detail.College)
-	}()
-	s.writeJSON(w, http.StatusOK, detail)
+	name, college := detail.Name, detail.College
+	s.background(func(ctx context.Context) {
+		s.db.IncrementTeacherView(ctx, tid)
+		s.db.RecordRecentTeacher(ctx, tid, name, college)
+	})
+	s.writeJSON(w, http.StatusOK, detail.Normalize())
 }
 
 func (s *Server) handleV2Comments(w http.ResponseWriter, r *http.Request) {
@@ -736,6 +817,10 @@ func (s *Server) handleV2Comments(w http.ResponseWriter, r *http.Request) {
 	course := strings.TrimSpace(r.URL.Query().Get("course"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+	if len([]rune(course)) > 80 || len([]rune(q)) > 60 || len([]rune(tag)) > 24 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "筛选参数过长")
+		return
+	}
 	limit := parseIntParam(r.URL.Query().Get("limit"), 20, 1, 100)
 	offset := parseIntParam(r.URL.Query().Get("offset"), 0, 0, 100000)
 
@@ -760,14 +845,18 @@ func (s *Server) handleV2Comments(w http.ResponseWriter, r *http.Request) {
 		"total":    total,
 		"offset":   offset,
 		"limit":    limit,
-		"comments": items,
+		"comments": store.NormalizeComments(items),
 	})
 }
 
 func (s *Server) handleV2ListCourses(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	limit := parseIntParam(r.URL.Query().Get("limit"), 30, 1, 50)
-	courses, err := s.db.SearchCourses(r.Context(), q, limit)
+	if len([]rune(q)) > 60 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "搜索关键词过长")
+		return
+	}
+	courses, err := s.searchCoursesCached(r.Context(), q, limit)
 	if err != nil {
 		s.handleUpstreamError(w, err)
 		return
@@ -791,13 +880,10 @@ func (s *Server) handleV2CourseDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordEvent(r, "course", detail.Course, detail.Course)
 	if len(detail.Rows) > 0 {
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			s.db.RecordRecentCourse(bgCtx, detail.Course)
-		}()
+		course := detail.Course
+		s.background(func(ctx context.Context) { s.db.RecordRecentCourse(ctx, course) })
 	}
-	s.writeJSON(w, http.StatusOK, detail)
+	s.writeJSON(w, http.StatusOK, detail.Normalize())
 }
 
 func (s *Server) handleV2Compare(w http.ResponseWriter, r *http.Request) {
@@ -824,7 +910,7 @@ func (s *Server) handleV2Compare(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[tid] = true
 		if d, err := s.loadTeacherLocalFirst(r.Context(), tid, vh); err == nil {
-			out = append(out, d)
+			out = append(out, d.Normalize())
 		}
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
@@ -849,7 +935,7 @@ func (s *Server) handleV2CreateTeacher(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, existed, err := s.db.CreateTeacher(r.Context(), body.CreateTeacherInput)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "create_failed", err.Error())
+		s.writeMutationError(w, "create_failed", err)
 		return
 	}
 	s.invalidateGlobalCaches(r.Context())
@@ -888,7 +974,7 @@ func (s *Server) handleV2UpdateTeacherProfile(w http.ResponseWriter, r *http.Req
 			s.writeError(w, http.StatusNotFound, "teacher_not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		s.writeMutationError(w, "update_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
@@ -904,7 +990,12 @@ func (s *Server) handleV2SyncTeacher(w http.ResponseWriter, r *http.Request) {
 	}
 	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	if tid < 1000000 && s.syncer.Enabled() {
-		if err := s.syncer.SyncTeacherNow(r.Context(), tid, true); err != nil {
+		// Coalesce manual refreshes: concurrent and repeated requests within 30s share one upstream
+		// sync (failures are not cached, so they can be retried immediately).
+		_, err := cache.GetOrLoad(r.Context(), s.cache, fmt.Sprintf("sync:t:%d", tid), 30*time.Second, 0, func(ctx context.Context) (bool, error) {
+			return true, s.syncer.SyncTeacherNow(ctx, tid, true)
+		})
+		if err != nil {
 			s.handleUpstreamError(w, err)
 			return
 		}
@@ -914,17 +1005,24 @@ func (s *Server) handleV2SyncTeacher(w http.ResponseWriter, r *http.Request) {
 		s.handleUpstreamError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, detail)
+	s.writeJSON(w, http.StatusOK, detail.Normalize())
 }
 
 func (s *Server) handleV2SyncCourse(w http.ResponseWriter, r *http.Request) {
 	course := strings.TrimSpace(r.PathValue("name"))
-	if course == "" {
+	if course == "" || len([]rune(course)) > 80 {
 		s.writeError(w, http.StatusBadRequest, "invalid_param", "课程名无效")
 		return
 	}
 	if s.syncer.Enabled() {
-		if err := s.syncer.SyncCourseGPANow(r.Context(), course); err != nil {
+		ck := normalize.CourseCanonicalKey(course)
+		if ck == "" {
+			ck = course
+		}
+		_, err := cache.GetOrLoad(r.Context(), s.cache, "sync:c:"+ck, 30*time.Second, 0, func(ctx context.Context) (bool, error) {
+			return true, s.syncer.SyncCourseGPANow(ctx, course)
+		})
+		if err != nil {
 			s.handleUpstreamError(w, err)
 			return
 		}
@@ -936,7 +1034,7 @@ func (s *Server) handleV2SyncCourse(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"course": course,
-		"rows":   rows,
+		"rows":   store.NonNilCourseRows(rows),
 	})
 }
 
@@ -966,7 +1064,7 @@ func (s *Server) handleV2CreateCourse(w http.ResponseWriter, r *http.Request) {
 	}
 	course, err := s.db.CreateOrLinkCourse(r.Context(), body.Name, body.Code, body.College, tidPtr, body.TeacherName, body.GPA, s.voterHash(r))
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "create_failed", err.Error())
+		s.writeMutationError(w, "create_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), "course:"+course.Name)
@@ -1007,7 +1105,7 @@ func (s *Server) handleV2RateTeacher(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusNotFound, "teacher_not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "rate_failed", err.Error())
+		s.writeMutationError(w, "rate_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
@@ -1045,7 +1143,7 @@ func (s *Server) handleV2CreateComment(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusNotFound, "teacher_not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "comment_failed", err.Error())
+		s.writeMutationError(w, "comment_failed", err)
 		return
 	}
 	// Optionally apply inline score/roll-call rating along with comment
@@ -1083,7 +1181,7 @@ func (s *Server) handleV2VoteComment(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusNotFound, "comment_not_found", "评论不存在")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "vote_failed", err.Error())
+		s.writeMutationError(w, "vote_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))
@@ -1138,7 +1236,7 @@ func (s *Server) handleV2ReportGPA(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.db.ReportGPA(r.Context(), body.CourseName, body.TeacherName, tidPtr, body.GPA, s.voterHash(r)); err != nil {
-		s.writeError(w, http.StatusBadRequest, "gpa_report_failed", err.Error())
+		s.writeMutationError(w, "gpa_report_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), "course:"+body.CourseName)
@@ -1153,33 +1251,6 @@ func (s *Server) invalidateGlobalCaches(ctx context.Context) {
 	s.cache.Delete(ctx, "discover", "stats", "colleges", "recent")
 	s.cache.DeletePrefix(ctx, "search:")
 	s.cache.DeletePrefix(ctx, "page:")
-}
-
-func (s *Server) spaHandler(staticDir string) http.Handler {
-	absRoot, err := filepath.Abs(staticDir)
-	if err != nil {
-		absRoot = staticDir
-	}
-	fs := http.FileServer(http.Dir(absRoot))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := filepath.Clean("/" + r.URL.Path)
-		target := filepath.Join(absRoot, clean)
-		if rel, relErr := filepath.Rel(absRoot, target); relErr == nil && !strings.HasPrefix(rel, "..") {
-			if info, statErr := os.Stat(target); statErr == nil && !info.IsDir() {
-				if strings.HasPrefix(clean, "/assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if clean == "/index.html" {
-					w.Header().Set("Cache-Control", "no-cache")
-				} else if clean == "/icon.png" || clean == "/favicon.ico" {
-					w.Header().Set("Cache-Control", "public, max-age=604800")
-				}
-				fs.ServeHTTP(w, r)
-				return
-			}
-		}
-		w.Header().Set("Cache-Control", "no-cache")
-		s.servePage(w, r, filepath.Join(absRoot, "index.html"))
-	})
 }
 
 func parseTID(raw string) (int64, error) {

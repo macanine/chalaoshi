@@ -1,5 +1,14 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { api } from './api';
+import {
+  api,
+  normalizeCommentPage,
+  normalizeCourseDetail,
+  normalizeCourseList,
+  normalizeDiscover,
+  normalizeRecent,
+  normalizeTeacher,
+} from './api';
+import { TeacherDetailPage } from './routes';
 import type {
   CommentPage,
   CourseDetailResult,
@@ -30,42 +39,69 @@ export function readBoot(): BootPayload | null {
   }
 }
 
+/** Boot data is best-effort: a malformed section must never stop the app from mounting. */
+function seed(write: () => void) {
+  try {
+    write();
+  } catch {
+    // ignore; the page falls back to a normal fetch
+  }
+}
+
 export function applyBootData(qc: QueryClient, boot: BootPayload | null) {
   if (!boot) return;
-  const updatedAt = Math.max(0, (boot.servedAt ?? Date.now()) - 120_000);
-  const options = { updatedAt };
+  const now = Date.now();
+  const servedAt =
+    typeof boot.servedAt === 'number' && Number.isFinite(boot.servedAt) && boot.servedAt > 0
+      ? Math.min(boot.servedAt, now)
+      : now;
+  // Viewer-independent data is fresh as of when the server rendered it, so mounting does not refetch it.
+  const shared = { updatedAt: servedAt };
+  // Teacher and comments lack the viewer's own rating / votes: age them so the page refetches on mount.
+  const viewerSpecific = { updatedAt: Math.max(0, servedAt - 120_000) };
 
-  if (boot.discover) qc.setQueryData(['discover'], boot.discover, options);
-  if (boot.recent) qc.setQueryData(['recent'], boot.recent, options);
-  if (boot.courseList) qc.setQueryData(['courses-list', ''], boot.courseList, options);
-  if (boot.course?.course) qc.setQueryData(['course', boot.course.course], boot.course, options);
+  if (boot.discover) seed(() => qc.setQueryData(['discover'], normalizeDiscover(boot.discover!), shared));
+  if (boot.recent) seed(() => qc.setQueryData(['recent'], normalizeRecent(boot.recent!), shared));
+  if (boot.courseList) {
+    seed(() => qc.setQueryData(['courses-list', ''], normalizeCourseList(boot.courseList!), shared));
+  }
+  if (boot.course?.course) {
+    seed(() => qc.setQueryData(['course', boot.course!.course], normalizeCourseDetail(boot.course!), shared));
+  }
   if (boot.teacher?.tid) {
-    qc.setQueryData(['teacher', boot.teacher.tid], boot.teacher, options);
+    seed(() => {
+      const teacher = normalizeTeacher(boot.teacher!);
+      qc.setQueryData(['teacher', teacher.tid], teacher, viewerSpecific);
+    });
   }
   if (boot.comments?.tid) {
-    qc.setQueryData(
-      ['comments', boot.comments.tid, 'time', 1, 'all', '', '', ''],
-      boot.comments,
-      options
-    );
+    seed(() => {
+      const page = normalizeCommentPage(boot.comments!);
+      qc.setQueryData(['comments', String(page.tid), 'time', 1, 'all', '', '', ''], page, viewerSpecific);
+    });
   }
 }
 
 export function prefetchTeacherPage(qc: QueryClient, tid: string) {
+  TeacherDetailPage.preload();
   void qc.prefetchQuery({
     queryKey: ['teacher', tid],
-    queryFn: () => api.getTeacher(tid),
+    queryFn: ({ signal }) => api.getTeacher(tid, { signal }),
     staleTime: 60_000,
   });
   void qc.prefetchQuery({
     queryKey: ['comments', tid, 'time', 1, 'all', '', '', ''],
-    queryFn: () =>
-      api.getComments(tid, {
-        sort: 'time',
-        source: 'all',
-        limit: 20,
-        offset: 0,
-      }),
+    queryFn: ({ signal }) =>
+      api.getComments(
+        tid,
+        {
+          sort: 'time',
+          source: 'all',
+          limit: 20,
+          offset: 0,
+        },
+        { signal }
+      ),
     staleTime: 30_000,
   });
 }

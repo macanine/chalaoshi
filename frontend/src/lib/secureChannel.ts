@@ -4,6 +4,8 @@
  * per-request random 96-bit IV, authenticated ticket AAD, and one-time nonce.
  */
 
+import { ApiError } from './errors';
+
 const P_SEG = [
   'zju',
   'cl2',
@@ -46,24 +48,43 @@ async function fetchTicket(fp: string, forceRefresh = false): Promise<string> {
     return bootInFlight;
   }
 
-  bootInFlight = (async () => {
-    const res = await fetch('/api/_i/boot', {
-      headers: {
-        Accept: 'application/json',
-        'X-Client-FP': fp,
-      },
-    });
-    if (!res.ok) {
-      throw new Error('初始化安全通道失败');
+  const inFlight = (async () => {
+    let res: Response;
+    try {
+      res = await fetch('/api/_i/boot', {
+        headers: {
+          Accept: 'application/json',
+          'X-Client-FP': fp,
+        },
+        cache: 'no-store',
+      });
+    } catch {
+      throw new ApiError('网络连接异常，请检查网络后重试', 0, 'network_error');
     }
-    const data = (await res.json()) as { t: string; exp: number };
+    let data: { t?: unknown; exp?: unknown; error?: unknown; code?: unknown } = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok || typeof data.t !== 'string' || typeof data.exp !== 'number') {
+      const msg = typeof data.error === 'string' && data.error ? data.error : '初始化安全通道失败，请稍后重试';
+      throw new ApiError(msg, res.status, typeof data.code === 'string' ? data.code : 'channel_boot_failed');
+    }
     ticketCache = { t: data.t, exp: data.exp };
     return data.t;
-  })().finally(() => {
-    bootInFlight = null;
-  });
-
-  return bootInFlight;
+  })();
+  bootInFlight = inFlight;
+  // Only clear the slot if a newer (force-refresh) request has not replaced it meanwhile.
+  void inFlight.then(
+    () => {
+      if (bootInFlight === inFlight) bootInFlight = null;
+    },
+    () => {
+      if (bootInFlight === inFlight) bootInFlight = null;
+    }
+  );
+  return inFlight;
 }
 
 export function clearChannelTicket(): void {
@@ -76,6 +97,9 @@ export async function sealEnvelope(
   fp: string,
   forceRefresh = false
 ): Promise<{ t: string; v: string }> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new ApiError('当前浏览器环境不支持安全提交，请使用 HTTPS 访问或更新浏览器', 0, 'insecure_context');
+  }
   const ticket = await fetchTicket(fp, forceRefresh);
   const enc = new TextEncoder();
 

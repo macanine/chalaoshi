@@ -1,6 +1,98 @@
 package store
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ValidationError marks an error whose message is safe and meant to be shown to end users
+// (bad input). Anything that is not a ValidationError (SQL, driver, network, timeout) must be
+// reported generically by callers so raw database errors never reach clients.
+type ValidationError struct{ Msg string }
+
+func (e *ValidationError) Error() string { return e.Msg }
+
+func invalid(msg string) error { return &ValidationError{Msg: msg} }
+
+// IsValidation reports whether err is (or wraps) a user-facing ValidationError.
+func IsValidation(err error) bool {
+	var ve *ValidationError
+	return errors.As(err, &ve)
+}
+
+// nonNil guarantees a slice marshals as `[]` instead of `null`; the SPA calls .map/.length on
+// these fields unguarded.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+// NormalizeComments returns comments with non-nil list and non-nil per-comment tags.
+func NormalizeComments(items []CommentV2) []CommentV2 {
+	items = nonNil(items)
+	for i := range items {
+		items[i].Tags = nonNil(items[i].Tags)
+	}
+	return items
+}
+
+// Normalize makes every list field marshal as `[]`. It returns the receiver for chaining.
+func (d *TeacherDetailV2) Normalize() *TeacherDetailV2 {
+	d.Courses = nonNil(d.Courses)
+	d.ScoreDistribution = nonNil(d.ScoreDistribution)
+	d.TopTags = nonNil(d.TopTags)
+	return d
+}
+
+func (d *TeacherDetailV1) Normalize() *TeacherDetailV1 {
+	d.Courses = nonNil(d.Courses)
+	return d
+}
+
+func (p *CommentPage) Normalize() *CommentPage {
+	p.Comments = NormalizeComments(p.Comments)
+	return p
+}
+
+func (d *CourseDetail) Normalize() *CourseDetail {
+	d.Rows = nonNil(d.Rows)
+	return d
+}
+
+func (l *CourseList) Normalize() *CourseList {
+	l.Courses = nonNil(l.Courses)
+	return l
+}
+
+func (r *RecentQueries) Normalize() *RecentQueries {
+	r.Teachers = nonNil(r.Teachers)
+	r.Courses = nonNil(r.Courses)
+	return r
+}
+
+func (r *SuggestResult) Normalize() *SuggestResult {
+	r.Teachers = nonNil(r.Teachers)
+	r.Courses = nonNil(r.Courses)
+	r.Colleges = nonNil(r.Colleges)
+	return r
+}
+
+func (r *DiscoverResult) Normalize() *DiscoverResult {
+	r.TopRated = nonNil(r.TopRated)
+	r.MostCommented = nonNil(r.MostCommented)
+	r.RecentActive = nonNil(r.RecentActive)
+	r.HotCourses = nonNil(r.HotCourses)
+	r.Colleges = nonNil(r.Colleges)
+	return r
+}
+
+// NonNilTeacherHits / NonNilCourseHits / NonNilAnnouncements / NonNilCourseRows normalize bare lists.
+func NonNilTeacherHits(s []TeacherHit) []TeacherHit            { return nonNil(s) }
+func NonNilCourseHits(s []CourseHit) []CourseHit               { return nonNil(s) }
+func NonNilAnnouncements(s []Announcement) []Announcement      { return nonNil(s) }
+func NonNilCourseRows(s []CourseTeacherRow) []CourseTeacherRow { return nonNil(s) }
 
 // --- V1 Backward-Compatible Types (exact JSON contract of lib/types.ts) ---
 

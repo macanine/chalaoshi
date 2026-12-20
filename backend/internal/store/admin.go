@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"chalaoshi-backend/internal/security"
 	"github.com/jackc/pgx/v5"
@@ -131,15 +132,24 @@ type AdminAnnouncementRow struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// truncateUTF8 cuts s to at most max bytes without splitting a multi-byte rune. Slicing mid-rune
+// produced invalid UTF-8, which PostgreSQL rejects (the event was then silently lost) for long
+// Chinese course names and teacher paths.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 func (s *Store) RecordAccessEvent(ctx context.Context, kind, key, label, visitorHash string) {
 	key = strings.TrimSpace(key)
 	label = strings.TrimSpace(label)
-	if len(key) > 120 {
-		key = key[:120]
-	}
-	if len(label) > 120 {
-		label = label[:120]
-	}
+	key = truncateUTF8(key, 120)
+	label = truncateUTF8(label, 120)
 	_, _ = s.pool.Exec(ctx, `
 		WITH inserted AS (
 			INSERT INTO access_events (kind, target_key, target_label, visitor_hash)
@@ -493,7 +503,7 @@ type AdminTeacherEdit struct {
 func (s *Store) AdminUpdateTeacher(ctx context.Context, tid int64, in AdminTeacherEdit) error {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		return errors.New("老师姓名不能为空")
+		return invalid("老师姓名不能为空")
 	}
 	py, initials := security.NamePinyin(name)
 	ct, err := s.pool.Exec(ctx, `
@@ -617,7 +627,7 @@ func (s *Store) AdminListComments(ctx context.Context, filter, q string, limit, 
 
 func (s *Store) AdminSetCommentStatus(ctx context.Context, id int64, status string, clearReports bool) (int64, error) {
 	if status != "visible" && status != "hidden" {
-		return 0, errors.New("无效的评论状态")
+		return 0, invalid("无效的评论状态")
 	}
 	var tid int64
 	var err error
@@ -742,7 +752,7 @@ func (s *Store) AdminListAnnouncements(ctx context.Context) ([]AdminAnnouncement
 func (s *Store) AdminCreateAnnouncement(ctx context.Context, level, title, body, linkURL string, pinned, active bool) (*AdminAnnouncementRow, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return nil, errors.New("通知标题不能为空")
+		return nil, invalid("通知标题不能为空")
 	}
 	if level != "info" && level != "update" && level != "notice" {
 		level = "update"
@@ -764,7 +774,7 @@ func (s *Store) AdminCreateAnnouncement(ctx context.Context, level, title, body,
 func (s *Store) AdminUpdateAnnouncement(ctx context.Context, id int64, level, title, body, linkURL string, pinned, active bool) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return errors.New("通知标题不能为空")
+		return invalid("通知标题不能为空")
 	}
 	if level != "info" && level != "update" && level != "notice" {
 		level = "update"

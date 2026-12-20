@@ -43,8 +43,18 @@ var ApprovedTeacherMerges = []TeacherMergePair{
 
 // ResolveTeacherTID maps a merged alias tid to its canonical tid.
 // Returns the input tid unchanged when no alias exists.
+//
+// It sits on every teacher page and API request, so it is served from an in-memory copy of the
+// (tiny) teacher_aliases table refreshed every aliasTTL; a DB round trip is only the fallback
+// when the table cannot be loaded at all.
 func (s *Store) ResolveTeacherTID(ctx context.Context, tid int64) int64 {
 	if tid <= 0 {
+		return tid
+	}
+	if m, ok := s.aliasMap(ctx); ok {
+		if canonical, hit := m[tid]; hit {
+			return canonical
+		}
 		return tid
 	}
 	var canonical int64
@@ -52,6 +62,53 @@ func (s *Store) ResolveTeacherTID(ctx context.Context, tid int64) int64 {
 		return canonical
 	}
 	return tid
+}
+
+func (s *Store) aliasMap(ctx context.Context) (map[int64]int64, bool) {
+	c := &s.aliases
+	c.mu.RLock()
+	m, fresh := c.m, c.m != nil && time.Since(c.loaded) < aliasTTL
+	c.mu.RUnlock()
+	if fresh {
+		return m, true
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m != nil && time.Since(c.loaded) < aliasTTL { // refreshed while we waited
+		return c.m, true
+	}
+	if time.Now().Before(c.retryAt) { // a refresh just failed: serve stale/fallback, don't pile up
+		return c.m, c.m != nil
+	}
+	next, err := s.loadAliases(ctx)
+	if err != nil {
+		c.retryAt = time.Now().Add(5 * time.Second)
+		return c.m, c.m != nil
+	}
+	c.m, c.loaded = next, time.Now()
+	return next, true
+}
+
+func (s *Store) loadAliases(ctx context.Context) (map[int64]int64, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT alias_tid, canonical_tid FROM teacher_aliases`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int64)
+	for rows.Next() {
+		var alias, canonical int64
+		if err := rows.Scan(&alias, &canonical); err != nil {
+			return nil, err
+		}
+		if canonical > 0 {
+			out[alias] = canonical
+		}
+	}
+	return out, rows.Err()
 }
 
 // isTeacherAlias reports whether tid has been merged into another canonical teacher.

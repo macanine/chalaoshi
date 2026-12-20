@@ -1,3 +1,4 @@
+import { memo, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Sparkles } from 'lucide-react';
@@ -5,15 +6,45 @@ import type { TeacherHit } from '../lib/types';
 import { prefetchTeacherPage } from '../lib/boot';
 import ScoreBadge from './ScoreBadge';
 
-export default function TeacherCard({ teacher }: { teacher: TeacherHit }) {
-  const qc = useQueryClient();
+/** Pointer must rest this long before a hover prefetch fires, so sweeping across a grid costs nothing. */
+const HOVER_INTENT_MS = 100;
 
-  function prefetchDetail() {
-    prefetchTeacherPage(qc, teacher.tid);
+function TeacherCard({ teacher }: { teacher: TeacherHit }) {
+  const qc = useQueryClient();
+  const hoverTimer = useRef<number | null>(null);
+  const tid = teacher.tid;
+
+  function clearHover() {
+    if (hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
   }
 
+  // Focus / touch are explicit intent: prefetch right away.
+  function prefetchNow() {
+    clearHover();
+    prefetchTeacherPage(qc, tid);
+  }
+
+  function onEnter() {
+    clearHover();
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      prefetchTeacherPage(qc, tid);
+    }, HOVER_INTENT_MS);
+  }
+
+  useEffect(() => clearHover, []);
+
   return (
-    <div className="teacher-card" onMouseEnter={prefetchDetail} onFocus={prefetchDetail}>
+    <div
+      className="teacher-card"
+      onMouseEnter={onEnter}
+      onMouseLeave={clearHover}
+      onFocus={prefetchNow}
+      onTouchStart={prefetchNow}
+    >
       <Link to={`/teacher/${teacher.tid}`} style={{ display: 'block' }}>
         <div className="teacher-card-top">
           <div style={{ minWidth: 0 }}>
@@ -58,3 +89,5 @@ export default function TeacherCard({ teacher }: { teacher: TeacherHit }) {
     </div>
   );
 }
+
+export default memo(TeacherCard);

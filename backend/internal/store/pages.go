@@ -17,6 +17,8 @@ type PageSummary struct {
 }
 
 func (s *Store) PageSummary(ctx context.Context, tid int64, course string) (PageSummary, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	var summary PageSummary
 	var err error
 	if tid > 0 {
@@ -61,6 +63,8 @@ type SitemapEntry struct {
 }
 
 func (s *Store) SitemapEntries(ctx context.Context) ([]SitemapEntry, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	rows, err := s.pool.Query(ctx, `
 		SELECT 'teacher', tid::text FROM teachers WHERE tid > 0 AND name <> ''
 		UNION ALL

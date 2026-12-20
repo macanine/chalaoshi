@@ -7,10 +7,13 @@
     <meta name="theme-color" content="#0D0E11" media="(prefers-color-scheme: dark)" />
     <script>
       (function () {
+        var r = document.documentElement;
+        function ready() {
+          r.classList.remove('js-boot');
+        }
         try {
           var s = localStorage.getItem('chalaoshi_theme_v2');
           var d = s === 'dark' || (s !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          var r = document.documentElement;
           r.dataset.theme = d ? 'dark' : 'light';
           r.style.colorScheme = d ? 'dark' : 'light';
           r.classList.add('js-boot');
@@ -19,6 +22,17 @@
           m.content = d ? '#0D0E11' : '#FAF9F6';
           if (!m.isConnected) document.head.appendChild(m);
         } catch (e) {}
+        // If the app bundle never mounts, reveal the SSR fallback instead of leaving a blank placeholder forever.
+        window.addEventListener(
+          'error',
+          function (e) {
+            var t = e.target;
+            if (!t || t === window || !t.tagName) return;
+            if (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && /stylesheet|modulepreload/.test(t.rel))) ready();
+          },
+          true
+        );
+        window.setTimeout(ready, 8000);
       })();
     </script>
     <style>
@@ -27,6 +41,8 @@
         --ink: #1c1917;
         --ink-secondary: #57534e;
         --glass: rgba(250, 249, 246, 0.74);
+        --glass-strong: rgba(255, 255, 255, 0.86);
+        --border: rgba(28, 25, 23, 0.085);
         --border-glass: rgba(28, 25, 23, 0.08);
         --accent: #2563eb;
       }
@@ -35,6 +51,8 @@
         --ink: #f3f2ee;
         --ink-secondary: #b5b7c0;
         --glass: rgba(13, 14, 17, 0.72);
+        --glass-strong: rgba(25, 28, 35, 0.88);
+        --border: rgba(255, 255, 255, 0.08);
         --border-glass: rgba(255, 255, 255, 0.085);
         --accent: #5b8ef8;
       }
@@ -82,16 +100,37 @@
         white-space: nowrap;
         border: 0;
       }
+      /* Placeholders mirror the real header / bottom nav geometry so nothing shifts when React mounts. */
       html.js-boot body::before {
         content: '';
         position: fixed;
         top: 0;
         left: 0;
         right: 0;
+        box-sizing: content-box;
         height: 56px;
         background: var(--glass);
         border-bottom: 1px solid var(--border-glass);
         z-index: 40;
+        pointer-events: none;
+      }
+      @media (max-width: 720px) {
+        html.js-boot body::before {
+          height: calc(52px + env(safe-area-inset-top));
+        }
+        html.js-boot body::after {
+          content: '';
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          box-sizing: content-box;
+          height: calc(54px + env(safe-area-inset-bottom));
+          background: var(--glass-strong);
+          border-top: 1px solid var(--border);
+          z-index: 40;
+          pointer-events: none;
+        }
       }
     </style>
     <meta name="page-head" />

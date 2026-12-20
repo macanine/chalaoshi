@@ -1,10 +1,11 @@
+import { memo } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { gpaColor } from '../lib/colorScale';
 import { useTheme } from '../lib/theme';
 import type { CourseHit } from '../lib/types';
 
-export default function CourseGrid({ courses }: { courses: CourseHit[] }) {
+function CourseGrid({ courses }: { courses: CourseHit[] }) {
   const { dark } = useTheme();
   return (
     <div className="course-grid">
@@ -21,3 +22,5 @@ export default function CourseGrid({ courses }: { courses: CourseHit[] }) {
     </div>
   );
 }
+
+export default memo(CourseGrid);

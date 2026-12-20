@@ -1,4 +1,13 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -60,22 +69,23 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  const setMode = (next: ThemeMode) => {
+  const setMode = useCallback((next: ThemeMode) => {
     setModeState(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {}
-  };
+  }, []);
 
-  const cycle = () => {
+  const cycle = useCallback(() => {
     setMode(mode === 'system' ? 'light' : mode === 'light' ? 'dark' : 'system');
-  };
+  }, [mode, setMode]);
 
-  return (
-    <ThemeContext.Provider value={{ mode, dark, setMode, cycle }}>
-      {children}
-    </ThemeContext.Provider>
+  const value = useMemo<ThemeContextValue>(
+    () => ({ mode, dark, setMode, cycle }),
+    [mode, dark, setMode, cycle]
   );
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -22,8 +23,18 @@ import (
 )
 
 func main() {
+	// Deferred first so it runs last, after every cleanup: a failed listener must still exit
+	// non-zero (systemd Restart=on-failure, container orchestrators).
+	exitCode := 0
+	defer func() {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+	}()
 	cfg := config.Load()
 
+	// Startup steps get their own budgets: a slow backfill must not eat the time needed to connect
+	// or to load the campus signing key (which used to turn a slow start into a fatal one).
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -35,7 +46,10 @@ func main() {
 	poolCfg.MaxConns = 40
 	poolCfg.MinConns = 4
 	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnLifetimeJitter = 5 * time.Minute // avoid all connections recycling at once
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+	poolCfg.ConnConfig.ConnectTimeout = 5 * time.Second
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
@@ -47,15 +61,19 @@ func main() {
 	if err := db.Ping(ctx); err != nil {
 		log.Fatalf("ping postgres: %v", err)
 	}
-	if err := db.Migrate(ctx, migrations.InitSQL); err != nil {
-		log.Fatalf("migrate postgres: %v", err)
+	for i, sqlText := range migrations.All() {
+		if err := db.Migrate(ctx, sqlText); err != nil {
+			log.Fatalf("migrate postgres (step %d): %v", i+1, err)
+		}
 	}
-	if merged, err := db.MergeDuplicateTeachers(ctx, store.ApprovedTeacherMerges); err != nil {
+	maintCtx, maintCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer maintCancel()
+	if merged, err := db.MergeDuplicateTeachers(maintCtx, store.ApprovedTeacherMerges); err != nil {
 		log.Printf("[db] teacher merge warning: %v", err)
 	} else if merged > 0 {
 		log.Printf("[db] merged %d approved duplicate teacher pairs into teacher_aliases", merged)
 	}
-	if rep, err := db.BackfillNormalization(ctx); err != nil {
+	if rep, err := db.BackfillNormalization(maintCtx); err != nil {
 		log.Printf("[db] normalization backfill warning: %v", err)
 	} else if rep.CoursesUpdated > 0 || rep.TeachersUpdated > 0 || rep.TeacherCoursesLink > 0 || rep.TeacherCoursesMerge > 0 || rep.RecentCoursesMerged != 0 {
 		log.Printf("[db] normalization backfill: courses=%d teachers=%d linked_tc=%d merged_tc=%d merged_recent=%d",
@@ -63,7 +81,9 @@ func main() {
 	}
 	log.Println("[db] PostgreSQL connected and schema verified")
 	var campusKey string
-	if err := pool.QueryRow(ctx, "SELECT secret FROM campus_signing_key WHERE singleton").Scan(&campusKey); err != nil {
+	keyCtx, keyCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer keyCancel()
+	if err := pool.QueryRow(keyCtx, "SELECT secret FROM campus_signing_key WHERE singleton").Scan(&campusKey); err != nil {
 		log.Fatalf("load campus signing key: %v", err)
 	}
 
@@ -75,6 +95,12 @@ func main() {
 			Password: cfg.RedisPassword,
 			DB:       cfg.RedisDB,
 			PoolSize: 32,
+			// L2 is an accelerator, never a dependency: fail fast instead of stalling requests.
+			DialTimeout:  time.Second,
+			ReadTimeout:  500 * time.Millisecond,
+			WriteTimeout: 500 * time.Millisecond,
+			PoolTimeout:  500 * time.Millisecond,
+			MaxRetries:   1,
 		})
 		if err := rdb.Ping(ctx).Err(); err != nil {
 			log.Printf("[cache] Redis unreachable (%v), falling back to L1 in-memory cache", err)
@@ -119,20 +145,34 @@ func main() {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    64 << 10, // default is 1 MiB; real requests (cookies + proxy headers) are far smaller
 	}
 
+	serveErr := make(chan error, 1)
 	go func() {
 		log.Printf("[server] Chalaoshi Go API listening on http://0.0.0.0:%s", cfg.Port)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server error: %v", err)
-		}
+		serveErr <- httpSrv.ListenAndServe()
 	}()
 
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	<-stop
+	stop, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case err := <-serveErr:
+		// Listener failed (e.g. port in use). Return through the deferred cleanups below.
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("[server] http server error: %v", err)
+			exitCode = 1
+			return
+		}
+	case <-stop.Done():
+	}
 	log.Println("[server] Shutting down gracefully...")
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Stop accepting, let in-flight requests finish; only then do the deferred closers (syncer,
+	// upstream, redis, pool) run, so no handler ever races a closed dependency.
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
-	_ = httpSrv.Shutdown(shutCtx)
+	if err := httpSrv.Shutdown(shutCtx); err != nil {
+		log.Printf("[server] graceful shutdown incomplete: %v", err)
+		_ = httpSrv.Close()
+	}
 }

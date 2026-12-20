@@ -248,7 +248,7 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 		}
 		detail, existed, err := s.db.CreateTeacher(r.Context(), in)
 		if err != nil {
-			s.writeError(w, http.StatusBadRequest, "apply_failed", err.Error())
+			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
 		result = map[string]any{"teacher": detail, "existed": existed}
@@ -265,7 +265,7 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 		}
 		detail, err := s.db.UpdateTeacherProfile(r.Context(), *sub.TargetTID, in, sub.VoterHash)
 		if err != nil {
-			s.writeError(w, http.StatusBadRequest, "apply_failed", err.Error())
+			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
 		s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", *sub.TargetTID))
@@ -294,7 +294,7 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 		}
 		course, err := s.db.CreateOrLinkCourse(r.Context(), in.Name, in.Code, in.College, tidPtr, in.TeacherName, in.GPA, sub.VoterHash)
 		if err != nil {
-			s.writeError(w, http.StatusBadRequest, "apply_failed", err.Error())
+			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
 		s.cache.DeletePrefix(r.Context(), "course:"+course.Name)
@@ -323,7 +323,7 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 			tidPtr = sub.TargetTID
 		}
 		if err := s.db.ReportGPA(r.Context(), in.CourseName, in.TeacherName, tidPtr, in.GPA, sub.VoterHash); err != nil {
-			s.writeError(w, http.StatusBadRequest, "apply_failed", err.Error())
+			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
 		s.cache.DeletePrefix(r.Context(), "course:"+in.CourseName)
@@ -390,7 +390,7 @@ func (s *Server) handleAdminCreateTeacher(w http.ResponseWriter, r *http.Request
 	}
 	detail, existed, err := s.db.CreateTeacher(r.Context(), in)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "create_failed", err.Error())
+		s.writeMutationError(w, "create_failed", err)
 		return
 	}
 	s.invalidateGlobalCaches(r.Context())
@@ -413,7 +413,7 @@ func (s *Server) handleAdminUpdateTeacher(w http.ResponseWriter, r *http.Request
 			s.writeError(w, http.StatusNotFound, "not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		s.writeMutationError(w, "update_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
@@ -476,7 +476,7 @@ func (s *Server) handleAdminSetCommentStatus(w http.ResponseWriter, r *http.Requ
 			s.writeError(w, http.StatusNotFound, "not_found", "评论不存在")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		s.writeMutationError(w, "update_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))
@@ -540,7 +540,7 @@ func (s *Server) handleAdminCreateCourse(w http.ResponseWriter, r *http.Request)
 	}
 	course, err := s.db.CreateOrLinkCourse(r.Context(), body.Name, body.Code, body.College, tidPtr, body.TeacherName, body.GPA, "admin")
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "create_failed", err.Error())
+		s.writeMutationError(w, "create_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), "course:"+course.Name)
@@ -594,7 +594,7 @@ func (s *Server) handleAdminCreateAnnouncement(w http.ResponseWriter, r *http.Re
 	}
 	item, err := s.db.AdminCreateAnnouncement(r.Context(), body.Level, body.Title, body.Body, body.LinkURL, body.Pinned, body.Active)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "create_failed", err.Error())
+		s.writeMutationError(w, "create_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), "announcements")
@@ -624,7 +624,7 @@ func (s *Server) handleAdminUpdateAnnouncement(w http.ResponseWriter, r *http.Re
 			s.writeError(w, http.StatusNotFound, "not_found", "通知不存在")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		s.writeMutationError(w, "update_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), "announcements")

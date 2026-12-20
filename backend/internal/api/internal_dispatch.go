@@ -171,7 +171,7 @@ func (s *Server) dispatchRateTeacher(w http.ResponseWriter, r *http.Request, raw
 			s.writeError(w, http.StatusNotFound, "teacher_not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "rate_failed", err.Error())
+		s.writeMutationError(w, "rate_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
@@ -309,7 +309,7 @@ func (s *Server) dispatchCreateComment(w http.ResponseWriter, r *http.Request, r
 			s.writeError(w, http.StatusNotFound, "teacher_not_found", "未找到该老师")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "comment_failed", err.Error())
+		s.writeMutationError(w, "comment_failed", err)
 		return
 	}
 	var updatedTeacher *store.TeacherDetailV2
@@ -339,7 +339,7 @@ func (s *Server) dispatchVoteComment(w http.ResponseWriter, r *http.Request, raw
 			s.writeError(w, http.StatusNotFound, "comment_not_found", "评论不存在")
 			return
 		}
-		s.writeError(w, http.StatusBadRequest, "vote_failed", err.Error())
+		s.writeMutationError(w, "vote_failed", err)
 		return
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))

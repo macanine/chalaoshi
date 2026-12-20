@@ -4442,3 +4442,122 @@ html[data-theme='dark'] .ops-chart-bar {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ============================================================================
+   State views (error / empty), refresh dim, route & tab enter
+   ============================================================================ */
+
+.state-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 36px 20px;
+  text-align: center;
+}
+.state-view-compact {
+  padding: 20px 12px;
+}
+.state-view-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-pill);
+  background: var(--red-soft);
+  color: var(--red);
+}
+.state-view-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.state-view-detail {
+  margin: 0;
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+.state-view-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.crash-screen {
+  min-height: 70dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+}
+.crash-panel {
+  max-width: 440px;
+  margin: 24px auto;
+}
+.spin {
+  animation: cselect-spin 0.8s linear infinite;
+}
+.is-refreshing {
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+.route-enter {
+  animation: route-enter 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tab-enter {
+  animation: tab-enter 0.18s ease-out;
+}
+@keyframes route-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+}
+@keyframes tab-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 404 page */
+.not-found-panel {
+  max-width: 440px;
+  margin: 24px auto;
+}
+.not-found-panel .state-view-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Inline, non-blocking error strip above already-rendered content (e.g. comments refresh failed) */
+.inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 13px;
+}
+.inline-error button {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.inline-error button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

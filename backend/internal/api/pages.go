@@ -10,9 +10,9 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -44,11 +44,14 @@ func coursePath(name string) string {
 func (s *Server) sitemap(w http.ResponseWriter, r *http.Request) {
 	origin := s.siteOrigin(r)
 	build := func(ctx context.Context) (string, error) {
-		entries, err := s.db.SitemapEntries(ctx)
+		// The DB listing (a scan of every teacher and course) is cached independently of the
+		// origin, so a spoofed Host header cannot multiply cache entries or DB scans.
+		entries, err := cache.GetOrLoad(ctx, s.cache, "sitemap:entries", 15*time.Minute, 0, s.db.SitemapEntries)
 		if err != nil {
 			return "", err
 		}
 		var document strings.Builder
+		document.Grow(len(entries)*(len(origin)+48) + 512)
 		document.WriteString(xml.Header + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
 		appendURL := func(path string) {
 			document.WriteString("<url><loc>")
@@ -94,10 +97,12 @@ type pageLink struct {
 	Path, Text string
 }
 
+// bootDiscoverPayload is seeded straight into the SPA's ['discover'] query, so every list the SPA
+// maps over is always present (never omitted/null when empty). colleges is only sent on request.
 type bootDiscoverPayload struct {
-	TopRated      []store.TeacherHit  `json:"topRated,omitempty"`
-	MostCommented []store.TeacherHit  `json:"mostCommented,omitempty"`
-	HotCourses    []store.CourseHit   `json:"hotCourses,omitempty"`
+	TopRated      []store.TeacherHit  `json:"topRated"`
+	MostCommented []store.TeacherHit  `json:"mostCommented"`
+	HotCourses    []store.CourseHit   `json:"hotCourses"`
 	Colleges      []store.CollegeStat `json:"colleges,omitempty"`
 	Stats         store.SiteStats     `json:"stats"`
 }
@@ -123,6 +128,7 @@ func (s *Server) bootDiscover(ctx context.Context, includeColleges bool) *bootDi
 	if err != nil {
 		return nil
 	}
+	res.Normalize()
 	payload := &bootDiscoverPayload{
 		TopRated:      res.TopRated,
 		MostCommented: res.MostCommented,
@@ -148,7 +154,7 @@ func (s *Server) bootRecent(ctx context.Context) *store.RecentQueries {
 	if len(res.Courses) > 8 {
 		res.Courses = res.Courses[:8]
 	}
-	return &res
+	return res.Normalize()
 }
 
 func (s *Server) bootTeacher(ctx context.Context, tid int64) *store.TeacherDetailV2 {
@@ -163,7 +169,7 @@ func (s *Server) bootTeacher(ctx context.Context, tid int64) *store.TeacherDetai
 	if err != nil {
 		return nil
 	}
-	return &detail
+	return detail.Normalize()
 }
 
 func (s *Server) bootComments(ctx context.Context, tid int64) *store.CommentPage {
@@ -190,7 +196,7 @@ func (s *Server) bootComments(ctx context.Context, tid int64) *store.CommentPage
 	if err != nil {
 		return nil
 	}
-	return &page
+	return page.Normalize()
 }
 
 func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDetail {
@@ -206,7 +212,7 @@ func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDet
 	if err != nil || len(detail.Rows) == 0 {
 		return nil
 	}
-	return &detail
+	return detail.Normalize()
 }
 
 func (s *Server) bootCourseList(ctx context.Context) *store.CourseList {
@@ -221,40 +227,73 @@ func (s *Server) bootCourseList(ctx context.Context) *store.CourseList {
 	if err != nil {
 		return nil
 	}
-	return &list
+	return list.Normalize()
 }
 
-func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int) *clientBoot {
+// bootBudget bounds how long the HTML response may wait on boot data. Boot is only a head start for
+// the SPA (which fetches whatever is missing itself), so a slow database must never delay the page:
+// parts that are not ready within the budget are simply omitted.
+const bootBudget = 350 * time.Millisecond
+
+// bootForRequest assembles the JSON boot payload. tid (when > 0) is the already-canonical teacher
+// id resolved by servePage, so aliases are not looked up a second time.
+func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int, tid int64) *clientBoot {
 	if status != http.StatusOK || r.URL.Path == "/_ops" {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, bootBudget)
+	defer cancel()
+
 	boot := &clientBoot{ServedAt: time.Now().UnixMilli()}
+	var wg sync.WaitGroup
+	// Each task writes a distinct field, so tasks can run concurrently without locking.
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { _ = recover() }() // boot is best effort; never take the page down
+			fn()
+		}()
+	}
 	switch {
 	case r.URL.Path == "/":
-		boot.Discover = s.bootDiscover(ctx, strings.TrimSpace(r.URL.Query().Get("college")) != "")
-		boot.Recent = s.bootRecent(ctx)
+		includeColleges := strings.TrimSpace(r.URL.Query().Get("college")) != ""
+		run(func() { boot.Discover = s.bootDiscover(ctx, includeColleges) })
+		run(func() { boot.Recent = s.bootRecent(ctx) })
 	case r.URL.Path == "/course":
-		boot.Recent = s.bootRecent(ctx)
-		boot.CourseList = s.bootCourseList(ctx)
+		run(func() { boot.Recent = s.bootRecent(ctx) })
+		run(func() { boot.CourseList = s.bootCourseList(ctx) })
 	case strings.HasPrefix(r.URL.Path, "/course/"):
-		course := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/course/"))
-		if course != "" {
-			boot.Course = s.bootCourse(ctx, course)
+		if course := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/course/")); course != "" {
+			run(func() { boot.Course = s.bootCourse(ctx, course) })
 		}
-		boot.Recent = s.bootRecent(ctx)
-	case strings.HasPrefix(r.URL.Path, "/teacher/"):
-		if tid, err := parseTID(strings.TrimPrefix(r.URL.Path, "/teacher/")); err == nil {
-			tid = s.db.ResolveTeacherTID(ctx, tid)
-			boot.Teacher = s.bootTeacher(ctx, tid)
-			if boot.Teacher != nil {
-				boot.Comments = s.bootComments(ctx, tid)
-			}
-		}
+		run(func() { boot.Recent = s.bootRecent(ctx) })
+	case strings.HasPrefix(r.URL.Path, "/teacher/") && tid > 0:
+		run(func() { boot.Teacher = s.bootTeacher(ctx, tid) })
+		run(func() { boot.Comments = s.bootComments(ctx, tid) })
+	}
+	wg.Wait()
+	if boot.Teacher == nil {
+		boot.Comments = nil // comments without their teacher are useless (and tid may not exist)
 	}
 	if boot.Discover == nil && boot.Recent == nil && boot.Teacher == nil && boot.Comments == nil && boot.Course == nil && boot.CourseList == nil {
 		return nil
 	}
 	return boot
+}
+
+// summaryBudget bounds the DB lookup that feeds a teacher/course page head.
+const summaryBudget = time.Second
+
+const (
+	defaultTitle       = "查老师 Pro · 浙江大学匿名教评与选课绩点平台"
+	defaultDescription = "查询浙江大学教师评价、授课课程、点名情况和历史绩点，按姓名、拼音或学院查找老师，参考同学的匿名选课体验。"
+)
+
+// genericPageInfo is the head served when page data could not be loaded: not indexable, no
+// canonical/OG block, but a sane title so the tab and shared links still look right.
+func genericPageInfo(origin string) pageInfo {
+	return pageInfo{Title: defaultTitle, Description: defaultDescription, Origin: origin, Robots: "noindex, follow"}
 }
 
 func (s *Server) page(r *http.Request) (pageInfo, int) {
@@ -266,8 +305,8 @@ func (s *Server) page(r *http.Request) (pageInfo, int) {
 	switch {
 	case path == "/":
 		kind = "WebSite"
-		info.Title = "查老师 Pro · 浙江大学匿名教评与选课绩点平台"
-		info.Description = "查询浙江大学教师评价、授课课程、点名情况和历史绩点，按姓名、拼音或学院查找老师，参考同学的匿名选课体验。"
+		info.Title = defaultTitle
+		info.Description = defaultDescription
 		if query.Has("q") || query.Has("college") || query.Has("sort") || query.Has("minScore") {
 			info.Robots = "noindex, follow"
 		}
@@ -304,14 +343,19 @@ func (s *Server) page(r *http.Request) (pageInfo, int) {
 			info.Canonical = info.Origin + coursePath(normalize.CourseDisplayName(course))
 			key = "course:" + ck + ":summary"
 		}
-		summary, err := cache.GetOrLoad(r.Context(), s.cache, key, 5*time.Minute, 0, func(ctx context.Context) (store.PageSummary, error) {
+		// The head is a nicety, not a prerequisite: give the lookup a short budget and fall back to a
+		// generic head when the database is slow or down so the SPA (which fetches its own data and
+		// shows its own error state) still loads. The load keeps running detached and warms the cache.
+		sctx, cancel := context.WithTimeout(r.Context(), summaryBudget)
+		defer cancel()
+		summary, err := cache.GetOrLoad(sctx, s.cache, key, 5*time.Minute, 0, func(ctx context.Context) (store.PageSummary, error) {
 			return s.db.PageSummary(ctx, tid, course)
 		})
 		if errors.Is(err, store.ErrNotFound) {
 			return pageInfo{}, 404
 		}
 		if err != nil {
-			return pageInfo{}, 503
+			return genericPageInfo(info.Origin), 200
 		}
 		if tid > 0 {
 			info.Title = summary.Name + " 教师评价与课程绩点 · 浙江大学 · 查老师 Pro"
@@ -361,7 +405,7 @@ var pageBody = template.Must(template.New("body").Parse(`<main class="container 
 <nav><a href="/">查老师</a> · <a href="/course">查绩点</a> · <a href="/docs">开放 API</a></nav>
 {{range .Links}}<a href="{{.Path}}">{{.Text}}</a> {{end}}</main>`))
 
-func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string) {
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index *indexFile) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -373,15 +417,20 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 			return
 		}
 	}
+	// Resolved once here (in-memory alias map); a non-canonical tid is redirected, so past this
+	// point tid is canonical and is reused for the boot payload.
+	var teacherTID int64
 	if strings.HasPrefix(r.URL.Path, "/teacher/") {
 		if tid, err := parseTID(strings.TrimPrefix(r.URL.Path, "/teacher/")); err == nil {
-			if canonical := s.db.ResolveTeacherTID(r.Context(), tid); canonical != tid {
+			canonical := s.db.ResolveTeacherTID(r.Context(), tid)
+			if canonical != tid {
 				http.Redirect(w, r, "/teacher/"+strconv.FormatInt(canonical, 10), http.StatusMovedPermanently)
 				return
 			}
+			teacherTID = tid
 		}
 	}
-	html, err := os.ReadFile(index)
+	html, err := index.get()
 	if err != nil {
 		http.Error(w, "页面暂时不可用", 503)
 		return
@@ -389,9 +438,6 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 	info, status := s.page(r)
 	if status == 404 {
 		info = pageInfo{Title: "页面未找到 · 查老师 Pro", Robots: "noindex, follow"}
-	} else if status == 503 {
-		w.Header().Set("Retry-After", "60")
-		info = pageInfo{Title: "暂时无法获取页面 · 查老师 Pro", Robots: "noindex, follow"}
 	}
 	if strings.HasPrefix(info.Robots, "noindex") {
 		w.Header().Set("X-Robots-Tag", info.Robots)
@@ -410,7 +456,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 	}
 	html = bytes.Replace(html, []byte(`<meta name="page-head" />`), head.Bytes(), 1)
 	html = bytes.Replace(html, []byte(`<div id="root">`), append([]byte(`<div id="root">`), body.Bytes()...), 1)
-	if boot := s.bootForRequest(r.Context(), r, status); boot != nil {
+	if boot := s.bootForRequest(r.Context(), r, status, teacherTID); boot != nil {
 		if raw, mErr := json.Marshal(boot); mErr == nil {
 			script := append([]byte(`<script id="chalaoshi-boot" type="application/json">`), raw...)
 			script = append(script, []byte(`</script>`)...)
@@ -419,5 +465,5 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, index string)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	w.Write(html)
+	_, _ = w.Write(html)
 }

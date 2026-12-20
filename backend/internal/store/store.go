@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"chalaoshi-backend/internal/normalize"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 )
 
 var (
@@ -24,14 +26,37 @@ var (
 )
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	aliases aliasCache
 }
 
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// readTimeout is the upper bound for a single read-path call into PostgreSQL. It is applied on top
+// of whatever deadline the caller already has (the earlier one wins), so a stalled database can
+// never pin a request, a pool connection or a cache singleflight for longer than this.
+const readTimeout = 10 * time.Second
+
+func readCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, readTimeout)
+}
+
+// aliasCache keeps the (tiny) teacher_aliases table in memory. Aliases are only written by the
+// startup merge, so a short TTL is plenty and spares every page/API request a DB round trip.
+type aliasCache struct {
+	mu      sync.RWMutex
+	m       map[int64]int64
+	loaded  time.Time
+	retryAt time.Time
+}
+
+const aliasTTL = 60 * time.Second
+
 func (s *Store) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	return s.pool.Ping(ctx)
 }
 
@@ -424,6 +449,8 @@ func (s *Store) UpsertCourseGPARows(ctx context.Context, courseName string, rows
 // --- Read Queries ---
 
 func (s *Store) SearchTeachers(ctx context.Context, f SearchFilter) ([]TeacherHit, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	if f.Limit <= 0 || f.Limit > 100 {
 		f.Limit = 30
 	}
@@ -543,6 +570,8 @@ func (s *Store) SearchTeachers(ctx context.Context, f SearchFilter) ([]TeacherHi
 }
 
 func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]CourseHit, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
@@ -662,6 +691,8 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 }
 
 func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash string) (*TeacherDetailV2, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	var (
 		name, rawName, namePinyin, college, source string
 		title, department, email, office, res, bio string
@@ -708,7 +739,8 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		locScore = &v
 	}
 
-	// Courses taught by this teacher
+	// Courses taught by this teacher. Sub-query failures are returned (not swallowed) so a
+	// timed-out/partial detail is never cached as if it were complete.
 	courses := make([]CourseGPA, 0)
 	cRows, err := s.pool.Query(ctx, `
 		SELECT COALESCE(NULLIF(c.display_name, ''), tc.course_name), tc.gpa_text, tc.gpa_mean, tc.gpa_std, tc.sample_count_text, tc.sample_count, tc.source
@@ -717,14 +749,20 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		WHERE tc.teacher_tid = $1 OR (tc.teacher_tid IS NULL AND tc.teacher_name = $2)
 		ORDER BY tc.sample_count DESC, tc.gpa_mean DESC NULLS LAST, tc.course_name ASC
 	`, tid, rawName)
-	if err == nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var cg CourseGPA
-			if sErr := cRows.Scan(&cg.Name, &cg.GPA, &cg.GPAMean, &cg.GPAStd, &cg.Count, &cg.SampleCount, &cg.Source); sErr == nil {
-				courses = append(courses, cg)
-			}
+	if err != nil {
+		return nil, err
+	}
+	for cRows.Next() {
+		var cg CourseGPA
+		if err := cRows.Scan(&cg.Name, &cg.GPA, &cg.GPAMean, &cg.GPAStd, &cg.Count, &cg.SampleCount, &cg.Source); err != nil {
+			cRows.Close()
+			return nil, err
 		}
+		courses = append(courses, cg)
+	}
+	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return nil, err
 	}
 
 	// Score distribution (1..10) from local ratings
@@ -734,14 +772,20 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		WHERE tid = $1 AND score IS NOT NULL
 		GROUP BY score
 	`, tid)
-	if err == nil {
-		defer dRows.Close()
-		for dRows.Next() {
-			var sc, cnt int
-			if sErr := dRows.Scan(&sc, &cnt); sErr == nil {
-				distMap[sc] = cnt
-			}
+	if err != nil {
+		return nil, err
+	}
+	for dRows.Next() {
+		var sc, cnt int
+		if err := dRows.Scan(&sc, &cnt); err != nil {
+			dRows.Close()
+			return nil, err
 		}
+		distMap[sc] = cnt
+	}
+	dRows.Close()
+	if err := dRows.Err(); err != nil {
+		return nil, err
 	}
 	dist := make([]ScoreBucket, 0, 10)
 	for i := 1; i <= 10; i++ {
@@ -758,26 +802,26 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		ORDER BY c DESC, tag ASC
 		LIMIT 10
 	`, tid)
-	if err == nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var tc TagCount
-			if sErr := tRows.Scan(&tc.Tag, &tc.Count); sErr == nil {
-				topTags = append(topTags, tc)
-			}
+	if err != nil {
+		return nil, err
+	}
+	for tRows.Next() {
+		var tc TagCount
+		if err := tRows.Scan(&tc.Tag, &tc.Count); err != nil {
+			tRows.Close()
+			return nil, err
 		}
+		topTags = append(topTags, tc)
+	}
+	tRows.Close()
+	if err := tRows.Err(); err != nil {
+		return nil, err
 	}
 
 	// Viewer's own rating if present
 	var vr *ViewerRating
 	if viewerHash != "" {
-		var sc *int
-		var rc int
-		if qErr := s.pool.QueryRow(ctx, `
-			SELECT score, roll_call FROM teacher_ratings WHERE tid = $1 AND voter_hash = $2
-		`, tid, viewerHash).Scan(&sc, &rc); qErr == nil {
-			vr = &ViewerRating{Score: sc, RollCall: rc}
-		}
+		vr = s.GetViewerRating(ctx, tid, viewerHash)
 	}
 
 	return &TeacherDetailV2{
@@ -820,7 +864,26 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 	}, nil
 }
 
+// GetViewerRating returns the viewer's own rating for a teacher, or nil when there is none.
+func (s *Store) GetViewerRating(ctx context.Context, tid int64, viewerHash string) *ViewerRating {
+	if viewerHash == "" {
+		return nil
+	}
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
+	var sc *int
+	var rc int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT score, roll_call FROM teacher_ratings WHERE tid = $1 AND voter_hash = $2
+	`, tid, viewerHash).Scan(&sc, &rc); err != nil {
+		return nil
+	}
+	return &ViewerRating{Score: sc, RollCall: rc}
+}
+
 func (s *Store) GetTeacherSyncState(ctx context.Context, tid int64) (commentsSynced bool, lastSyncedAt *time.Time, err error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	err = s.pool.QueryRow(ctx, `
 		SELECT comments_synced, last_synced_at
 		FROM teachers WHERE tid = $1
@@ -836,6 +899,8 @@ func (s *Store) IncrementTeacherView(ctx context.Context, tid int64) {
 }
 
 func (s *Store) GetComments(ctx context.Context, f CommentFilter) ([]CommentV2, int, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	if f.Limit <= 0 || f.Limit > 100 {
 		f.Limit = 20
 	}
@@ -924,6 +989,8 @@ func (s *Store) GetComments(ctx context.Context, f CommentFilter) ([]CommentV2, 
 }
 
 func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseDetail, bool, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	ck := normalize.CourseCanonicalKey(courseName)
 	displayTitle := normalize.CourseDisplayName(courseName)
 	detail := CourseDetail{Course: displayTitle, Rows: make([]CourseTeacherRow, 0)}
@@ -1051,6 +1118,8 @@ func (s *Store) GetCourseTeachers(ctx context.Context, courseName string) ([]Cou
 }
 
 func (s *Store) GetColleges(ctx context.Context) ([]CollegeStat, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	rows, err := s.pool.Query(ctx, `
 		SELECT college, COUNT(*) AS cnt
 		FROM teachers
@@ -1074,20 +1143,26 @@ func (s *Store) GetColleges(ctx context.Context) ([]CollegeStat, error) {
 }
 
 func (s *Store) GetStats(ctx context.Context) (SiteStats, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	var st SiteStats
-	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM teachers`).Scan(&st.Teachers)
-	_ = s.pool.QueryRow(ctx, `SELECT COUNT(DISTINCT COALESCE(NULLIF(canonical_key, ''), name)) FROM courses`).Scan(&st.Courses)
-	_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM comments WHERE status = 'visible'`).Scan(&st.Comments)
-	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(effective_rating_count), 0) FROM teachers`).Scan(&st.Ratings)
-	_ = s.pool.QueryRow(ctx, `
+	// One round trip on one connection. Errors are returned so a failed/timed-out count is never
+	// cached as "0 teachers".
+	err := s.pool.QueryRow(ctx, `
 		SELECT
+			(SELECT COUNT(*) FROM teachers),
+			(SELECT COUNT(DISTINCT COALESCE(NULLIF(canonical_key, ''), name)) FROM courses),
+			(SELECT COUNT(*) FROM comments WHERE status = 'visible'),
+			(SELECT COALESCE(SUM(effective_rating_count), 0) FROM teachers),
 			COALESCE((SELECT value FROM site_counters WHERE key = 'visits'), 0),
 			COALESCE((SELECT value FROM site_counters WHERE key = 'queries'), 0)
-	`).Scan(&st.Visits, &st.Queries)
-	return st, nil
+	`).Scan(&st.Teachers, &st.Courses, &st.Comments, &st.Ratings, &st.Visits, &st.Queries)
+	return st, err
 }
 
 func (s *Store) ListAnnouncements(ctx context.Context, limit int) ([]Announcement, error) {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	if limit <= 0 || limit > 20 {
 		limit = 10
 	}
@@ -1114,62 +1189,90 @@ func (s *Store) ListAnnouncements(ctx context.Context, limit int) ([]Announcemen
 }
 
 func (s *Store) GetDiscover(ctx context.Context) (*DiscoverResult, error) {
-	topRated, err := s.SearchTeachers(ctx, SearchFilter{Sort: "score_desc", MinScore: 8.5, Limit: 12})
-	if err != nil {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
+
+	var (
+		topRated, mostCommented []TeacherHit
+		recentActive            []TeacherHit
+		hotCourses              []CourseHit
+		colleges                []CollegeStat
+		stats                   SiteStats
+	)
+	// The six sections are independent; load them concurrently (cold-cache latency becomes the
+	// slowest query instead of the sum). The pool bounds the real parallelism.
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		topRated, err = s.SearchTeachers(gctx, SearchFilter{Sort: "score_desc", MinScore: 8.5, Limit: 12})
+		return
+	})
+	g.Go(func() (err error) {
+		mostCommented, err = s.SearchTeachers(gctx, SearchFilter{Sort: "comments_desc", Limit: 12})
+		return
+	})
+	g.Go(func() (err error) {
+		// Most viewed / recently updated teachers.
+		recentActive, err = s.recentActiveTeachers(gctx)
+		return
+	})
+	g.Go(func() (err error) {
+		hotCourses, err = s.SearchCourses(gctx, "", 10)
+		return
+	})
+	g.Go(func() (err error) {
+		colleges, err = s.GetColleges(gctx)
+		return
+	})
+	g.Go(func() (err error) {
+		stats, err = s.GetStats(gctx)
+		return
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
-	}
-	mostCommented, err := s.SearchTeachers(ctx, SearchFilter{Sort: "comments_desc", Limit: 12})
-	if err != nil {
-		return nil, err
-	}
-	// Recently active teachers (highest view_count or latest updated)
-	recentRows, err := s.pool.Query(ctx, `
-		SELECT tid, name, college, effective_score, effective_rating_count, effective_comment_count, effective_roll_call_rate, source
-		FROM teachers
-		ORDER BY view_count DESC, updated_at DESC
-		LIMIT 8
-	`)
-	recentActive := make([]TeacherHit, 0)
-	if err == nil {
-		defer recentRows.Close()
-		for recentRows.Next() {
-			var tid int64
-			var name, college, source string
-			var score, rc *float64
-			var ratingCount, commentCount int
-			if sErr := recentRows.Scan(&tid, &name, &college, &score, &ratingCount, &commentCount, &rc, &source); sErr == nil {
-				recentActive = append(recentActive, TeacherHit{
-					TID:          strconv.FormatInt(tid, 10),
-					Name:         name,
-					College:      college,
-					Score:        formatScore(score),
-					RatingCount:  ratingCount,
-					CommentCount: commentCount,
-					RollCallRate: formatRollCall(rc),
-					Source:       source,
-				})
-			}
-		}
 	}
 
-	hotCourses, err := s.SearchCourses(ctx, "", 10)
-	if err != nil {
-		return nil, err
-	}
-	colleges, err := s.GetColleges(ctx)
-	if err != nil {
-		return nil, err
-	}
-	stats, _ := s.GetStats(ctx)
-
-	return &DiscoverResult{
+	return (&DiscoverResult{
 		TopRated:      topRated,
 		MostCommented: mostCommented,
 		RecentActive:  recentActive,
 		HotCourses:    hotCourses,
 		Colleges:      colleges,
 		Stats:         stats,
-	}, nil
+	}).Normalize(), nil
+}
+
+func (s *Store) recentActiveTeachers(ctx context.Context) ([]TeacherHit, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT tid, name, college, effective_score, effective_rating_count, effective_comment_count, effective_roll_call_rate, source
+		FROM teachers
+		ORDER BY view_count DESC, updated_at DESC
+		LIMIT 8
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TeacherHit, 0, 8)
+	for rows.Next() {
+		var tid int64
+		var name, college, source string
+		var score, rc *float64
+		var ratingCount, commentCount int
+		if err := rows.Scan(&tid, &name, &college, &score, &ratingCount, &commentCount, &rc, &source); err != nil {
+			return nil, err
+		}
+		out = append(out, TeacherHit{
+			TID:          strconv.FormatInt(tid, 10),
+			Name:         name,
+			College:      college,
+			Score:        formatScore(score),
+			RatingCount:  ratingCount,
+			CommentCount: commentCount,
+			RollCallRate: formatRollCall(rc),
+			Source:       source,
+		})
+	}
+	return out, rows.Err()
 }
 
 // --- Recent Queries ---
@@ -1214,6 +1317,8 @@ func (s *Store) RecordRecentCourse(ctx context.Context, course string) {
 }
 
 func (s *Store) GetRecentQueries(ctx context.Context) RecentQueries {
+	ctx, cancel := readCtx(ctx)
+	defer cancel()
 	teachers := make([]RecentTeacher, 0, 20)
 	seenT := make(map[string]bool)
 	rows, err := s.pool.Query(ctx, `
@@ -1293,7 +1398,7 @@ func (s *Store) CreateTeacher(ctx context.Context, in CreateTeacherInput) (*Teac
 	research := security.CleanText(in.ResearchAreas, 160)
 	bio := security.CleanText(in.Bio, 400)
 	if name == "" {
-		return nil, false, errors.New("老师姓名不能为空")
+		return nil, false, invalid("老师姓名不能为空")
 	}
 
 	courseList := make([]string, 0, len(in.Courses)+1)
@@ -1412,7 +1517,7 @@ func (s *Store) CreateOrLinkCourse(ctx context.Context, courseName, code, colleg
 	college = security.CleanText(college, 60)
 	teacherName = security.CleanText(teacherName, 40)
 	if courseName == "" {
-		return nil, errors.New("课程名称不能为空")
+		return nil, invalid("课程名称不能为空")
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1474,10 +1579,10 @@ func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, t
 	courseName = security.CleanText(courseName, 80)
 	teacherName = security.CleanText(teacherName, 40)
 	if courseName == "" || teacherName == "" {
-		return errors.New("课程名和老师名不能为空")
+		return invalid("课程名和老师名不能为空")
 	}
 	if gpa < 0 || gpa > 5.0 {
-		return errors.New("绩点必须在 0.00 到 5.00 之间")
+		return invalid("绩点必须在 0.00 到 5.00 之间")
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1571,10 +1676,10 @@ func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, t
 
 func (s *Store) RateTeacher(ctx context.Context, tid int64, voterHash string, score *int, rollCall int) (*TeacherDetailV2, error) {
 	if score != nil && (*score < 1 || *score > 10) {
-		return nil, errors.New("评分须为 1 到 10 的整数")
+		return nil, invalid("评分须为 1 到 10 的整数")
 	}
 	if rollCall < -1 || rollCall > 1 {
-		return nil, errors.New("无效的点名投票值")
+		return nil, invalid("无效的点名投票值")
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1654,7 +1759,7 @@ func (s *Store) CreateComment(ctx context.Context, tid int64, courseName, conten
 	content = security.CleanText(content, 2000)
 	courseName = security.CleanText(courseName, 80)
 	if len([]rune(content)) < 2 {
-		return nil, errors.New("评论内容至少 2 个字")
+		return nil, invalid("评论内容至少 2 个字")
 	}
 
 	// Sanitize tags (max 5 tags, each <= 12 runes)
@@ -1747,7 +1852,7 @@ func (s *Store) CreateComment(ctx context.Context, tid int64, courseName, conten
 
 func (s *Store) VoteComment(ctx context.Context, commentID int64, voterHash string, vote int) (likes, dislikes, netVotes, viewerVote int, tid int64, err error) {
 	if vote != -1 && vote != 0 && vote != 1 {
-		return 0, 0, 0, 0, 0, errors.New("vote must be -1, 0, or 1")
+		return 0, 0, 0, 0, 0, invalid("无效的投票值")
 	}
 
 	tx, err := s.pool.Begin(ctx)

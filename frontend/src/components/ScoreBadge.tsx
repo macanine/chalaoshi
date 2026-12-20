@@ -1,7 +1,8 @@
+import { memo } from 'react';
 import { scoreColor } from '../lib/colorScale';
 import { useTheme } from '../lib/theme';
 
-export default function ScoreBadge({
+function ScoreBadge({
   score,
   size = 'md',
 }: {
@@ -30,3 +31,5 @@ export default function ScoreBadge({
     </span>
   );
 }
+
+export default memo(ScoreBadge);

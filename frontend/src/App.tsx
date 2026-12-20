@@ -1,9 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { BrowserRouter, Link, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { motion, MotionConfig } from 'motion/react';
 import { api } from './lib/api';
-import { applyBootData, readBoot } from './lib/boot';
 import {
   Bell,
   BookOpen,
@@ -12,10 +11,21 @@ import {
   Monitor,
   Moon,
   Search,
+  SearchX,
   Sun,
 } from 'lucide-react';
+import { queryClient } from './lib/queryClient';
+import { AdminPage, DocsPage, getRouteKey, TeacherDetailPage } from './lib/routes';
+import { useScrollRestoration } from './lib/scroll';
+import { usePageMeta } from './lib/pageMeta';
 import { ThemeProvider, useTheme } from './lib/theme';
 import { BrandMark, ProBadge } from './components/BrandMark';
+import { CrashFallback, ErrorBoundary } from './components/ErrorBoundary';
+import {
+  DocsSkeleton,
+  GenericPageSkeleton,
+  TeacherDetailSkeleton,
+} from './components/Skeletons';
 import {
   AnnouncementSheet,
   isAnnouncementUnread,
@@ -27,90 +37,88 @@ import AddEntityModal from './components/AddEntityModal';
 import HomePage from './pages/HomePage';
 import CoursesPage from './pages/CoursesPage';
 
-const loadTeacherDetailPage = () => import('./pages/TeacherDetailPage');
-const loadDocsPage = () => import('./pages/DocsPage');
-const loadAdminPage = () => import('./pages/AdminPage');
+type AddTab = 'teacher' | 'course';
 
-const TeacherDetailPage = lazy(loadTeacherDetailPage);
-const DocsPage = lazy(loadDocsPage);
-const AdminPage = lazy(loadAdminPage);
+const NAV_ITEMS = [
+  {
+    to: '/',
+    label: '查老师',
+    match: (p: string) => p === '/' || p.startsWith('/teacher'),
+    icon: Compass,
+    preload: undefined,
+  },
+  {
+    to: '/course',
+    label: '查绩点',
+    match: (p: string) => p.startsWith('/course'),
+    icon: BookOpen,
+    preload: undefined,
+  },
+  {
+    to: '/docs',
+    label: 'API',
+    match: (p: string) => p.startsWith('/docs'),
+    icon: Code2,
+    preload: DocsPage.preload,
+  },
+] as const;
 
-function RouteFallback({ variant = 'default' }: { variant?: 'default' | 'teacher' | 'docs' }) {
-  if (variant === 'teacher') {
-    return (
-      <div className="container" style={{ paddingTop: 14 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 14 }}>
-          <div className="skeleton" style={{ width: 68, height: 34, borderRadius: 9999 }} />
-          <div className="skeleton" style={{ width: 88, height: 34, borderRadius: 9999 }} />
-        </div>
-        <div className="detail-grid">
-          <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="skeleton" style={{ width: 112, height: 24 }} />
-            <div className="skeleton" style={{ width: 168, height: 14 }} />
-            <div className="skeleton" style={{ width: '100%', height: 68 }} />
-          </div>
-          <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="skeleton" style={{ width: 120, height: 20 }} />
-            <div className="skeleton" style={{ width: '100%', height: 52 }} />
-            <div className="skeleton" style={{ width: '100%', height: 96 }} />
-          </div>
-        </div>
-      </div>
-    );
+function routeFallback(routeKey: ReturnType<typeof getRouteKey>): ReactNode {
+  switch (routeKey) {
+    case 'teacher':
+      return <TeacherDetailSkeleton />;
+    case 'docs':
+      return <DocsSkeleton />;
+    default:
+      return <GenericPageSkeleton />;
   }
-  if (variant === 'docs') {
-    return (
-      <div className="container container-narrow docs-page">
-        <div className="docs-header">
-          <div className="skeleton" style={{ width: 220, height: 28 }} />
-        </div>
-        <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
-          <div className="skeleton" style={{ width: 180, height: 16 }} />
-          <div className="skeleton" style={{ width: '72%', height: 22 }} />
-          <div className="skeleton" style={{ width: '100%', height: 76 }} />
-        </div>
-        <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="skeleton" style={{ width: 120, height: 18 }} />
-          <div className="skeleton" style={{ width: '100%', height: 56 }} />
-          <div className="skeleton" style={{ width: '100%', height: 56 }} />
-        </div>
-      </div>
-    );
-  }
+}
+
+/** Remount-on-key wrapper that remembers, at mount time, whether it should play the enter animation. */
+function RouteStage({ animate, children }: { animate: boolean; children: ReactNode }) {
+  const [enter] = useState(animate);
+  return <div className={enter ? 'route-stage route-enter' : 'route-stage'}>{children}</div>;
+}
+
+/** Keyed by tid so every piece of page state resets when navigating teacher -> teacher. */
+function TeacherRoute() {
+  const { tid = '' } = useParams();
+  return <TeacherDetailPage key={tid} />;
+}
+
+function NotFoundPage() {
+  usePageMeta('页面未找到 · 查老师 Pro', '', true);
   return (
-    <div className="container" style={{ paddingTop: 24 }}>
-      <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="skeleton" style={{ width: 140, height: 22 }} />
-        <div className="skeleton" style={{ width: '65%', height: 14 }} />
-        <div className="skeleton" style={{ width: '100%', height: 64, marginTop: 4 }} />
+    <div className="container">
+      <div className="panel state-view not-found-panel" role="status">
+        <span className="state-view-icon">
+          <SearchX size={18} />
+        </span>
+        <h1 className="state-view-title">页面未找到</h1>
+        <p className="state-view-detail">这个地址不存在，可能链接有误或内容已被移动。</p>
+        <div className="state-view-actions">
+          <Link to="/" className="btn btn-primary btn-sm">
+            返回首页
+          </Link>
+          <Link to="/course" className="btn btn-ghost btn-sm">
+            查绩点
+          </Link>
+        </div>
       </div>
     </div>
   );
 }
 
-function getRouteKey(pathname: string): string {
-  if (pathname === '/') return 'home';
-  if (pathname.startsWith('/course')) return 'course';
-  if (pathname.startsWith('/teacher')) return 'teacher';
-  if (pathname.startsWith('/docs')) return 'docs';
-  if (pathname === '/_ops') return 'ops';
-  return 'not-found';
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
-applyBootData(queryClient, readBoot());
 
 function Shell() {
   useQuery({
     queryKey: ['config'],
-    queryFn: api.getConfig,
+    queryFn: ({ signal }) => api.getConfig({ signal }),
     staleTime: 30_000,
     refetchOnWindowFocus: (query) => query.state.data?.campusVerified ? false : 'always',
     refetchOnReconnect: 'always',
@@ -119,6 +127,13 @@ function Shell() {
   const { pathname } = location;
   const routeKey = getRouteKey(pathname);
   const { mode, cycle } = useTheme();
+
+  useScrollRestoration();
+
+  // Only animate route entries after the first navigation; the initial render must paint without any motion.
+  const [firstKey] = useState(location.key);
+  const [hasNavigated, setHasNavigated] = useState(false);
+  if (!hasNavigated && location.key !== firstKey) setHasNavigated(true);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -142,34 +157,47 @@ function Shell() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
   const latestNotice = useLatestAnnouncement();
-  const [hasUnread, setHasUnread] = useState(false);
-
-  useEffect(() => {
-    setHasUnread(isAnnouncementUnread(latestNotice?.id));
-  }, [latestNotice?.id]);
+  const latestNoticeId = latestNotice?.id;
+  // Derived synchronously from localStorage so the dot never flashes in or out; state only tracks "read just now".
+  const [readNowId, setReadNowId] = useState<number | null>(null);
+  const hasUnread = useMemo(
+    () => !!latestNoticeId && readNowId !== latestNoticeId && isAnnouncementUnread(latestNoticeId),
+    [latestNoticeId, readNowId]
+  );
 
   function openNotices() {
-    if (latestNotice?.id) {
-      markAnnouncementRead(latestNotice.id);
-      setHasUnread(false);
+    if (latestNoticeId) {
+      markAnnouncementRead(latestNoticeId);
+      setReadNowId(latestNoticeId);
     }
     setNoticeOpen(true);
   }
-  const [addModal, setAddModal] = useState<{ open: boolean; tab: 'teacher' | 'course' }>({
+
+  const [addModal, setAddModal] = useState<{ open: boolean; tab: AddTab }>({
     open: false,
     tab: 'teacher',
   });
+  const openAdd = (tab: AddTab) => setAddModal({ open: true, tab });
+
+  // The palette and the add-entity form are heavy and rarely used: mount them on first open, keep them afterwards.
+  const [cmdMounted, setCmdMounted] = useState(false);
+  if (cmdOpen && !cmdMounted) setCmdMounted(true);
+  const [addMounted, setAddMounted] = useState(false);
+  if (addModal.open && !addMounted) setAddMounted(true);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.defaultPrevented || e.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdOpen((v) => !v);
       } else if (
         e.key === '/' &&
-        !cmdOpen &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isTypingTarget(e.target) &&
+        !isTypingTarget(document.activeElement)
       ) {
         e.preventDefault();
         setCmdOpen(true);
@@ -177,17 +205,7 @@ function Shell() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cmdOpen]);
-
-  useEffect(() => {
-    window.scrollTo({ top: 0 });
-  }, [pathname]);
-
-  const navItems = [
-    { to: '/', label: '查老师', match: (p: string) => p === '/' || p.startsWith('/teacher'), icon: Compass, preload: undefined },
-    { to: '/course', label: '查绩点', match: (p: string) => p.startsWith('/course'), icon: BookOpen, preload: undefined },
-    { to: '/docs', label: 'API', match: (p: string) => p.startsWith('/docs'), icon: Code2, preload: loadDocsPage },
-  ];
+  }, []);
 
   const ThemeIcon = mode === 'dark' ? Moon : mode === 'light' ? Sun : Monitor;
 
@@ -204,15 +222,16 @@ function Shell() {
           </Link>
 
           <nav className="header-nav" aria-label="主导航">
-            {navItems.map((item) => {
+            {NAV_ITEMS.map((item) => {
               const active = item.match(pathname);
               return (
                 <Link
                   key={item.to}
                   to={item.to}
                   className={`nav-pill nav-pill-spring ${active ? 'active' : ''}`}
-                  onMouseEnter={() => item.preload?.()}
-                  onFocus={() => item.preload?.()}
+                  onMouseEnter={item.preload}
+                  onFocus={item.preload}
+                  onTouchStart={item.preload}
                 >
                   {active && (
                     <motion.span
@@ -284,57 +303,27 @@ function Shell() {
       </header>
 
       <main className="page-main">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={routeKey}
-            className="route-stage"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <Routes location={location}>
-              <Route
-                path="/"
-                element={<HomePage onOpenAdd={(tab) => setAddModal({ open: true, tab })} />}
-              />
-              <Route
-                path="/teacher/:tid"
-                element={
-                  <Suspense fallback={<RouteFallback variant="teacher" />}>
-                    <TeacherDetailPage />
-                  </Suspense>
-                }
-              />
-              <Route path="/course" element={<CoursesPage />} />
-              <Route path="/course/:name" element={<CoursesPage />} />
-              <Route
-                path="/docs"
-                element={
-                  <Suspense fallback={<RouteFallback variant="docs" />}>
-                    <DocsPage />
-                  </Suspense>
-                }
-              />
-              <Route
-                path="/_ops"
-                element={
-                  <Suspense fallback={<RouteFallback />}>
-                    <AdminPage />
-                  </Suspense>
-                }
-              />
-              <Route
-                path="*"
-                element={<div className="container"><h1>页面未找到</h1><Link to="/">返回首页</Link></div>}
-              />
-            </Routes>
-          </motion.div>
-        </AnimatePresence>
+        <ErrorBoundary resetKey={pathname}>
+          {/* Suspense stays outside the keyed stage: during a transition React keeps the old page on screen
+              instead of flashing this fallback; the fallback only shows for the very first paint. */}
+          <Suspense fallback={routeFallback(routeKey)}>
+            <RouteStage key={routeKey} animate={hasNavigated}>
+              <Routes location={location}>
+                <Route path="/" element={<HomePage onOpenAdd={openAdd} />} />
+                <Route path="/teacher/:tid" element={<TeacherRoute />} />
+                <Route path="/course" element={<CoursesPage />} />
+                <Route path="/course/:name" element={<CoursesPage />} />
+                <Route path="/docs" element={<DocsPage />} />
+                <Route path="/_ops" element={<AdminPage />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </RouteStage>
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       <nav className="mobile-nav" aria-label="底部导航">
-        {navItems.map(({ to, label, match, icon: Icon, preload }) => {
+        {NAV_ITEMS.map(({ to, label, match, icon: Icon, preload }) => {
           const active = match(pathname);
           return (
             <Link
@@ -342,8 +331,9 @@ function Shell() {
               to={to}
               aria-current={active ? 'page' : undefined}
               className={`mobile-nav-item ${active ? 'active' : ''}`}
-              onTouchStart={() => preload?.()}
-              onFocus={() => preload?.()}
+              onTouchStart={preload}
+              onMouseEnter={preload}
+              onFocus={preload}
             >
               {active && (
                 <motion.span
@@ -367,31 +357,38 @@ function Shell() {
 
       <AnnouncementSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} />
 
-      <CommandPalette
-        open={cmdOpen}
-        onClose={() => setCmdOpen(false)}
-        onOpenAdd={(tab) => setAddModal({ open: true, tab })}
-      />
+      {(cmdMounted || cmdOpen) && (
+        <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onOpenAdd={openAdd} />
+      )}
 
-      <AddEntityModal
-        open={addModal.open}
-        initialTab={addModal.tab}
-        onClose={() => setAddModal((m) => ({ ...m, open: false }))}
-      />
+      {(addMounted || addModal.open) && (
+        <AddEntityModal
+          open={addModal.open}
+          initialTab={addModal.tab}
+          onClose={() => setAddModal((m) => ({ ...m, open: false }))}
+        />
+      )}
     </div>
   );
 }
 
 export default function App() {
+  // Runs after the first commit, so the SSR fallback and the header placeholder stay hidden until React has painted.
+  useLayoutEffect(() => {
+    document.documentElement.classList.remove('js-boot');
+  }, []);
+
   return (
-    <MotionConfig reducedMotion="user">
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <BrowserRouter>
-            <Shell />
-          </BrowserRouter>
-        </ThemeProvider>
-      </QueryClientProvider>
-    </MotionConfig>
+    <ErrorBoundary fallback={(p) => <CrashFallback {...p} fullPage />}>
+      <MotionConfig reducedMotion="user">
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider>
+            <BrowserRouter>
+              <Shell />
+            </BrowserRouter>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </MotionConfig>
+    </ErrorBoundary>
   );
 }

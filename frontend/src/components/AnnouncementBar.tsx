@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import { Bell, ExternalLink, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { ErrorState } from './StateViews';
 
 const READ_KEY = 'chalaoshi_read_notice_id';
 
@@ -20,7 +22,7 @@ function formatDate(iso: string): string {
 export function useLatestAnnouncement() {
   const { data } = useQuery({
     queryKey: ['announcements'],
-    queryFn: api.getAnnouncements,
+    queryFn: ({ signal }) => api.getAnnouncements({ signal }),
     staleTime: 2 * 60 * 1000,
   });
   return data?.announcements?.[0] ?? null;
@@ -48,14 +50,23 @@ export function AnnouncementSheet({
   open: boolean;
   onClose: () => void;
 }) {
-  const { data } = useQuery({
+  const { data, isPending, isError, error, isFetching, refetch } = useQuery({
     queryKey: ['announcements'],
-    queryFn: api.getAnnouncements,
+    queryFn: ({ signal }) => api.getAnnouncements({ signal }),
     enabled: open,
     staleTime: 60 * 1000,
   });
 
   const items = data?.announcements ?? [];
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   return (
     <AnimatePresence>
@@ -87,7 +98,15 @@ export function AnnouncementSheet({
               </button>
             </div>
 
-            {items.length === 0 ? (
+            {!data && isError ? (
+              <ErrorState compact error={error} onRetry={() => void refetch()} retrying={isFetching} />
+            ) : !data && isPending ? (
+              <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {[0, 1].map((i) => (
+                  <div key={i} className="skeleton" style={{ height: 78, borderRadius: 12 }} />
+                ))}
+              </div>
+            ) : items.length === 0 ? (
               <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-muted)' }}>暂无最新通知。</p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

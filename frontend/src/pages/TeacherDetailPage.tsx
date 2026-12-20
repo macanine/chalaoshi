@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageMeta } from '../lib/pageMeta';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -22,11 +22,14 @@ import {
   ThumbsUp,
   X,
 } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, isNotFound } from '../lib/api';
+import { prefetchTeacherPage } from '../lib/boot';
 import { gpaColor, gpaNum, scaleColor, scoreColor } from '../lib/colorScale';
 import { useTheme } from '../lib/theme';
-import type { CommentItem, CommentSort, TeacherDetail } from '../lib/types';
+import type { CommentItem, CommentPage, CommentSort, TeacherDetail } from '../lib/types';
 import TurnstileBox from '../components/TurnstileBox';
+import { CommentListSkeleton, TeacherDetailSkeleton } from '../components/Skeletons';
+import { ErrorState } from '../components/StateViews';
 import AddEntityModal from '../components/AddEntityModal';
 import CustomSelect from '../components/CustomSelect';
 import ScorePicker, { scoreLabel } from '../components/ScorePicker';
@@ -35,10 +38,194 @@ import HighlightText from '../components/HighlightText';
 const KEYWORD_FILTERS = ['给分', '点名', '作业', '考试', '捞', '水'];
 const PRESET_TAGS = ['给分好', '讲课清晰', '不点名', '点名频繁', '作业少', '作业多', '会捞人', '收获大'];
 const PAGE_SIZE = 20;
+const STICKY_HEADER_OFFSET = 64;
+const GENERIC_DESCRIPTION = '浙江大学教师匿名评价、授课课程历史绩点与点名情况，来自同学的真实选课体验。';
+
+interface CommentFilters {
+  sort: CommentSort;
+  page: number;
+  source: 'all' | 'local';
+  keyword: string;
+  course: string;
+  tag: string;
+}
+
+/** Single source of truth for the comments query shape (the boot payload / prefetchTeacherPage use the same key). */
+function commentsQueryOptions(tid: string, f: CommentFilters) {
+  return queryOptions({
+    queryKey: ['comments', tid, f.sort, f.page, f.source, f.keyword, f.course, f.tag] as const,
+    queryFn: ({ signal }) =>
+      api.getComments(
+        tid,
+        {
+          sort: f.sort,
+          source: f.source,
+          course: f.course,
+          q: f.keyword,
+          tag: f.tag,
+          limit: PAGE_SIZE,
+          offset: (f.page - 1) * PAGE_SIZE,
+        },
+        { signal }
+      ),
+    staleTime: 30 * 1000,
+  });
+}
+
+type CommentsKey = ReturnType<typeof commentsQueryOptions>['queryKey'];
+
+/** Local input state + 300ms debounce + IME guard; chip clicks / clears push through `value` immediately. */
+function CommentKeywordSearch({ value, onCommit }: { value: string; onCommit: (next: string) => void }) {
+  const [input, setInput] = useState(value);
+  const [composing, setComposing] = useState(false);
+  const committed = useRef(value);
+
+  // External changes (keyword chips, clear) replace the typed text immediately.
+  useEffect(() => {
+    if (value !== committed.current) {
+      committed.current = value;
+      setInput(value);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (composing) return;
+    const next = input.trim();
+    if (next === committed.current) return;
+    const timer = window.setTimeout(() => {
+      committed.current = next;
+      onCommit(next);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [input, composing, onCommit]);
+
+  function commitNow(next: string) {
+    if (next === committed.current) return;
+    committed.current = next;
+    onCommit(next);
+  }
+
+  return (
+    <div className="comment-search">
+      <Search size={13.5} style={{ color: 'var(--ink-muted)' }} />
+      <input
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onCompositionStart={() => setComposing(true)}
+        onCompositionEnd={(e) => {
+          setInput(e.currentTarget.value);
+          setComposing(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            commitNow(input.trim());
+          }
+        }}
+        placeholder="搜索评价…"
+        aria-label="搜索评价"
+      />
+      {input && (
+        <button
+          type="button"
+          onClick={() => {
+            setInput('');
+            commitNow('');
+          }}
+          aria-label="清除评价搜索"
+          style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--ink-muted)', padding: 0 }}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+const CommentCard = memo(function CommentCard({
+  comment: c,
+  keyword,
+  voteDisabled,
+  onVote,
+  onReport,
+}: {
+  comment: CommentItem;
+  keyword: string;
+  voteDisabled: boolean;
+  onVote: (id: number, vote: -1 | 0 | 1) => void;
+  onReport: (id: number) => void;
+}) {
+  return (
+    <article className="comment-card" style={{ padding: '14px 0' }}>
+      {(c.source === 'local' || c.courseName || c.tags.length > 0) && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+          {c.source === 'local' && (
+            <span className="badge badge-warm">
+              <Sparkles size={10} /> 本站新评
+            </span>
+          )}
+          {c.courseName && (
+            <Link to={`/course/${encodeURIComponent(c.courseName)}`} className="badge badge-accent">
+              {c.courseName}
+            </Link>
+          )}
+          {c.tags.map((tg) => (
+            <span className="badge badge-neutral" key={tg}>
+              #{tg}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="comment-content">
+        <HighlightText text={c.content} query={keyword} />
+      </div>
+
+      <div className="comment-footer">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="vote-pill" aria-label={`净票数 ${c.netVotes}`}>
+            <button
+              type="button"
+              className={`vote-btn ${c.viewerVote === 1 ? 'active-up' : ''}`}
+              disabled={voteDisabled}
+              onClick={() => onVote(c.id, c.viewerVote === 1 ? 0 : 1)}
+              aria-label="赞同"
+              title="赞同"
+            >
+              <ThumbsUp size={12.5} />
+            </button>
+            <span className={`vote-count ${c.netVotes > 0 ? 'is-pos' : c.netVotes < 0 ? 'is-neg' : ''}`}>
+              {c.netVotes}
+            </span>
+            <button
+              type="button"
+              className={`vote-btn ${c.viewerVote === -1 ? 'active-down' : ''}`}
+              disabled={voteDisabled}
+              onClick={() => onVote(c.id, c.viewerVote === -1 ? 0 : -1)}
+              aria-label="反对"
+              title="反对"
+            >
+              <ThumbsDown size={12.5} />
+            </button>
+          </div>
+
+          <span className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+            {c.date}
+          </span>
+        </div>
+
+        <button type="button" className="comment-report-btn" onClick={() => onReport(c.id)}>
+          <Flag size={11.5} /> 举报
+        </button>
+      </div>
+    </article>
+  );
+});
 
 export default function TeacherDetailPage() {
   const { tid = '' } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const qc = useQueryClient();
   const { dark } = useTheme();
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -52,6 +239,7 @@ export default function TeacherDetailPage() {
   const [keyword, setKeyword] = useState('');
   const [courseFilter, setCourseFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
+  const panelRef = useRef<HTMLElement>(null);
 
   // Inline composer state (zero-friction posting right above comments!)
   const [composerOpen, setComposerOpen] = useState(false);
@@ -82,11 +270,28 @@ export default function TeacherDetailPage() {
 
   const toastTimerRef = useRef<number | null>(null);
 
-  function showToast(msg: string, tone: 'ok' | 'warn' = 'ok') {
+  const showToast = useCallback((msg: string, tone: 'ok' | 'warn' = 'ok') => {
     setToast({ text: msg, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
-  }
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
+
+  // Escape closes the profile editor (ignored while composing / when a nested control already consumed it).
+  useEffect(() => {
+    if (!profileModalOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setProfileModalOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [profileModalOpen]);
 
   function focusComposer() {
     composerRef.current?.focus({ preventScroll: true });
@@ -106,52 +311,106 @@ export default function TeacherDetailPage() {
   const {
     data: teacher,
     isLoading,
+    isFetching: teacherFetching,
     error,
+    refetch: refetchTeacher,
   } = useQuery({
     queryKey: ['teacher', tid],
-    queryFn: () => api.getTeacher(tid),
+    queryFn: ({ signal }) => api.getTeacher(tid, { signal }),
     enabled: Boolean(tid),
     staleTime: 60 * 1000,
   });
 
+  const filters = useMemo<CommentFilters>(
+    () => ({ sort, page, source: sourceFilter, keyword, course: courseFilter, tag: tagFilter }),
+    [sort, page, sourceFilter, keyword, courseFilter, tagFilter]
+  );
+  const commentsKey: CommentsKey = useMemo(() => commentsQueryOptions(tid, filters).queryKey, [tid, filters]);
+
+  // Alias (merged teacher) redirect: carry the data over so the canonical URL renders without a second skeleton.
   useEffect(() => {
-    if (teacher && teacher.tid && tid && teacher.tid !== tid) {
-      navigate(`/teacher/${teacher.tid}`, { replace: true });
+    if (!teacher || !teacher.tid || !tid || teacher.tid === tid) return;
+    qc.setQueryData(['teacher', teacher.tid], teacher);
+    const firstPage = qc.getQueryData<CommentPage>(['comments', tid, 'time', 1, 'all', '', '', '']);
+    if (firstPage) {
+      qc.setQueryData(['comments', teacher.tid, 'time', 1, 'all', '', '', ''], { ...firstPage, tid: teacher.tid });
+    } else {
+      prefetchTeacherPage(qc, teacher.tid);
     }
-  }, [teacher, tid, navigate]);
+    navigate(`/teacher/${teacher.tid}`, { replace: true });
+  }, [teacher, tid, navigate, qc]);
 
   usePageMeta(
     teacher ? `${teacher.name} 教师评价与课程绩点 · 浙江大学 · 查老师 Pro` : '教师评价 · 查老师 Pro',
-    teacher ? `查看浙江大学${teacher.college}${teacher.name}老师的 ${teacher.commentCount} 条匿名评价、教学评分、点名情况和所授课程历史绩点。` : '',
+    teacher
+      ? `查看浙江大学${teacher.college}${teacher.name}老师的 ${teacher.commentCount} 条匿名评价、教学评分、点名情况和所授课程历史绩点。`
+      : GENERIC_DESCRIPTION,
     Boolean(error)
   );
 
   const { data: siteConfig } = useQuery({
     queryKey: ['config'],
-    queryFn: api.getConfig,
+    queryFn: ({ signal }) => api.getConfig({ signal }),
     staleTime: 30 * 1000,
   });
 
   const campusBlocked = Boolean(siteConfig?.campusWriteRequired && !siteConfig?.campusVerified);
 
-  const commentsKey = ['comments', tid, sort, page, sourceFilter, keyword, courseFilter, tagFilter] as const;
-
-  const { data: commentsData, isFetching: commentsBusy } = useQuery({
-    queryKey: commentsKey,
-    queryFn: () =>
-      api.getComments(tid, {
-        sort,
-        source: sourceFilter,
-        course: courseFilter,
-        q: keyword,
-        tag: tagFilter,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      }),
+  const {
+    data: commentsData,
+    isFetching: commentsFetching,
+    isPlaceholderData: commentsPlaceholder,
+    isError: commentsIsError,
+    error: commentsError,
+    refetch: refetchComments,
+  } = useQuery({
+    ...commentsQueryOptions(tid, filters),
     enabled: Boolean(tid),
-    placeholderData: keepPreviousData,
-    staleTime: 30 * 1000,
+    // Keep the shown comments while switching page / sort / filters, but never another teacher's.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === tid ? prev : undefined),
   });
+  const commentsRefreshing = commentsFetching && commentsPlaceholder;
+  const commentsTotal = commentsData?.total;
+
+  // Warm the next page, and (once, after the first load) the other sort's first page.
+  const warmedSortRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tid || !commentsData || commentsPlaceholder) return;
+    const lastPage = Math.max(1, Math.ceil((commentsTotal ?? 0) / PAGE_SIZE));
+    if (page < lastPage) {
+      void qc.prefetchQuery(commentsQueryOptions(tid, { ...filters, page: page + 1 }));
+    }
+    if (warmedSortRef.current !== tid) {
+      warmedSortRef.current = tid;
+      void qc.prefetchQuery(commentsQueryOptions(tid, { ...filters, sort: sort === 'time' ? 'rate' : 'time', page: 1 }));
+    }
+  }, [qc, tid, commentsData, commentsPlaceholder, commentsTotal, page, filters, sort]);
+
+  function scrollPanelIntoView() {
+    const el = panelRef.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    if (top < STICKY_HEADER_OFFSET) {
+      window.scrollTo({ top: Math.max(0, window.scrollY + top - STICKY_HEADER_OFFSET), behavior: 'instant' });
+    }
+  }
+
+  function changeSort(next: CommentSort) {
+    setSort(next);
+    setPage(1);
+    scrollPanelIntoView();
+  }
+
+  function changePage(update: (p: number) => number) {
+    setPage(update);
+    scrollPanelIntoView();
+  }
+
+  // Chip clicks apply immediately; typed text is debounced inside <CommentKeywordSearch>.
+  const applyKeyword = useCallback((next: string) => {
+    setKeyword(next);
+    setPage(1);
+  }, []);
 
   const rateMutation = useMutation({
     mutationFn: (payload: { score?: number; rollCall?: number }) => api.rateTeacher(tid, payload),
@@ -223,45 +482,75 @@ export default function TeacherDetailPage() {
   });
 
   const voteMutation = useMutation({
-    mutationFn: ({ id, vote }: { id: number; vote: -1 | 0 | 1 }) => api.voteComment(id, vote),
-    onMutate: async ({ id, vote }) => {
-      await qc.cancelQueries({ queryKey: commentsKey });
-      const prev = qc.getQueryData<typeof commentsData>(commentsKey);
+    // The key is captured when the vote is cast, so a late response never lands on whatever page is showing by then.
+    mutationFn: ({ id, vote }: { id: number; vote: -1 | 0 | 1; key: CommentsKey }) => api.voteComment(id, vote),
+    onMutate: async ({ id, vote, key }) => {
+      await qc.cancelQueries({ queryKey: key });
+      const prevItem = qc.getQueryData<CommentPage>(key)?.comments.find((c) => c.id === id);
+      qc.setQueryData<CommentPage>(key, (cur) =>
+        cur && {
+          ...cur,
+          comments: cur.comments.map((c: CommentItem) =>
+            c.id === id ? { ...c, viewerVote: vote, netVotes: c.netVotes + (vote - c.viewerVote) } : c
+          ),
+        }
+      );
+      return { prevItem };
+    },
+    onError: (err, { id, key }, ctx) => {
+      const prev = ctx?.prevItem;
       if (prev) {
-        qc.setQueryData(commentsKey, {
-          ...prev,
-          comments: prev.comments.map((c: CommentItem) => {
-            if (c.id !== id) return c;
-            const delta = vote - c.viewerVote;
-            return { ...c, viewerVote: vote, netVotes: c.netVotes + delta };
-          }),
-        });
+        // Roll back only this comment so concurrent votes on other comments survive.
+        qc.setQueryData<CommentPage>(key, (cur) =>
+          cur && {
+            ...cur,
+            comments: cur.comments.map((c: CommentItem) =>
+              c.id === id ? { ...c, viewerVote: prev.viewerVote, netVotes: prev.netVotes } : c
+            ),
+          }
+        );
       }
-      return { prev };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(commentsKey, ctx.prev);
-      if (_err instanceof ApiError && _err.code === 'zju_campus_ip_required') {
+      if (err instanceof ApiError && err.code === 'zju_campus_ip_required') {
         void qc.invalidateQueries({ queryKey: ['config'] });
-        showToast(_err.message, 'warn');
+        showToast(err.message, 'warn');
       } else {
-        showToast(_err instanceof ApiError ? _err.message : '操作失败，请稍后重试', 'warn');
+        showToast(err instanceof ApiError ? err.message : '操作失败，请稍后重试', 'warn');
       }
     },
-    onSuccess: (res) => {
-      qc.setQueryData(commentsKey, (cur: typeof commentsData) => {
-        if (!cur) return cur;
-        return {
+    onSuccess: (res, { key }) => {
+      qc.setQueryData<CommentPage>(key, (cur) =>
+        cur && {
           ...cur,
           comments: cur.comments.map((c: CommentItem) =>
             c.id === res.id
               ? { ...c, likes: res.likes, dislikes: res.dislikes, netVotes: res.netVotes, viewerVote: res.viewerVote }
               : c
           ),
-        };
-      });
+        }
+      );
     },
   });
+
+  const { mutate: castVote } = voteMutation;
+  const handleVote = useCallback(
+    (id: number, vote: -1 | 0 | 1) => castVote({ id, vote, key: commentsKey }),
+    [castVote, commentsKey]
+  );
+
+  const handleReport = useCallback(
+    async (id: number) => {
+      try {
+        await api.reportComment(id);
+        showToast('已提交反馈', 'ok');
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'zju_campus_ip_required') {
+          void qc.invalidateQueries({ queryKey: ['config'] });
+        }
+        showToast(err instanceof ApiError ? err.message : '操作失败，请稍后重试', 'warn');
+      }
+    },
+    [qc, showToast]
+  );
 
   function openProfileEditor(t: TeacherDetail) {
     setProfTitle(t.title || '');
@@ -274,25 +563,24 @@ export default function TeacherDetailPage() {
     setProfileModalOpen(true);
   }
 
-  if (isLoading) {
-    return (
-      <div className="container">
-        <div className="detail-grid">
-          <div className="panel">
-            <div className="skeleton" style={{ width: 120, height: 30 }} />
-            <div className="skeleton" style={{ width: 170, height: 15, marginTop: 10 }} />
-            <div className="skeleton" style={{ width: '100%', height: 64, marginTop: 20 }} />
-          </div>
-          <div className="panel">
-            <div className="skeleton" style={{ width: 140, height: 20, marginBottom: 14 }} />
-            <div className="skeleton" style={{ width: '100%', height: 120 }} />
+  if (isLoading) return <TeacherDetailSkeleton />;
+
+  if (!teacher) {
+    if (error && !isNotFound(error)) {
+      // Network / timeout / 5xx / 429: never claim the teacher does not exist.
+      return (
+        <div className="container container-narrow">
+          <div className="panel" style={{ textAlign: 'center' }}>
+            <ErrorState error={error} onRetry={() => void refetchTeacher()} retrying={teacherFetching} />
+            <div style={{ paddingBottom: 20 }}>
+              <Link to="/" className="btn btn-ghost btn-sm">
+                返回首页
+              </Link>
+            </div>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  if (error || !teacher) {
+      );
+    }
     return (
       <div className="container container-narrow">
         <div className="panel" style={{ textAlign: 'center', padding: '44px 24px' }}>
@@ -318,7 +606,7 @@ export default function TeacherDetailPage() {
   const rangeG = maxG - minG;
 
   const totalComments = commentsData?.total ?? teacher.commentCount;
-  const filtered = sourceFilter !== 'all' || keyword || courseFilter || tagFilter;
+  const filtered = sourceFilter !== 'all' || Boolean(keyword || courseFilter || tagFilter);
   const totalPages = Math.max(1, Math.ceil(totalComments / PAGE_SIZE));
 
   function toggleTag(tag: string) {
@@ -333,7 +621,7 @@ export default function TeacherDetailPage() {
         <button
           type="button"
           className="teacher-text-action"
-          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+          onClick={() => (location.key !== 'default' ? navigate(-1) : navigate('/'))}
         >
           <ArrowLeft size={15} /> 返回
         </button>
@@ -689,7 +977,7 @@ export default function TeacherDetailPage() {
         <div className="detail-main">
 
           {/* Comments Section with Inline Zero-Friction Composer */}
-          <section className="panel" style={{ opacity: commentsBusy ? 0.85 : 1, transition: 'opacity 0.15s' }}>
+          <section className="panel" ref={panelRef}>
             <div className="section-header">
               <h2 className="section-title">
                 同学评价
@@ -710,10 +998,7 @@ export default function TeacherDetailPage() {
                     type="button"
                     className={`nav-pill ${sort === item.id ? 'active' : ''}`}
                     aria-pressed={sort === item.id}
-                    onClick={() => {
-                      setSort(item.id);
-                      setPage(1);
-                    }}
+                    onClick={() => changeSort(item.id)}
                   >
                     {item.label}
                   </button>
@@ -867,10 +1152,7 @@ export default function TeacherDetailPage() {
                     key={kw}
                     type="button"
                     className={`chip ${keyword === kw ? 'active' : ''}`}
-                    onClick={() => {
-                      setKeyword((cur) => (cur === kw ? '' : kw));
-                      setPage(1);
-                    }}
+                    onClick={() => applyKeyword(keyword === kw ? '' : kw)}
                   >
                     {kw}
                   </button>
@@ -891,31 +1173,7 @@ export default function TeacherDetailPage() {
               </div>
 
               <div className="comment-filters">
-                <div className="comment-search">
-                  <Search size={13.5} style={{ color: 'var(--ink-muted)' }} />
-                  <input
-                    value={keyword}
-                    onChange={(e) => {
-                      setKeyword(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="搜索评价…"
-                    aria-label="搜索评价"
-                  />
-                  {keyword && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setKeyword('');
-                        setPage(1);
-                      }}
-                      aria-label="清除评价搜索"
-                      style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--ink-muted)', padding: 0 }}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
+                <CommentKeywordSearch value={keyword} onCommit={applyKeyword} />
 
                 {teacher.courses.length > 0 && (
                   <CustomSelect
@@ -936,103 +1194,44 @@ export default function TeacherDetailPage() {
             </div>
 
             {/* Comment List */}
-            {!commentsData ? (
-              <div>
-                {[0, 1, 2].map((i) => (
-                  <div className="comment-card" key={i}>
-                    <div className="skeleton" style={{ width: '92%', height: 15, marginBottom: 8 }} />
-                    <div className="skeleton" style={{ width: '65%', height: 15 }} />
+            {commentsData ? (
+              <>
+                {commentsIsError && (
+                  <div className="inline-error" role="alert">
+                    <span>评论刷新失败，当前显示的可能不是最新内容</span>
+                    <button type="button" onClick={() => void refetchComments()} disabled={commentsFetching}>
+                      {commentsFetching ? '重试中…' : '重试'}
+                    </button>
                   </div>
-                ))}
-              </div>
-            ) : commentsData.comments.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--ink-muted)', fontSize: 14 }}>
-                当前筛选下暂无评论。
-              </div>
+                )}
+                <div className={commentsRefreshing ? 'is-refreshing' : undefined} aria-busy={commentsRefreshing}>
+                  {commentsData.comments.length === 0 ? (
+                    <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--ink-muted)', fontSize: 14 }}>
+                      {filtered ? '当前筛选下暂无评论。' : '暂无评价，欢迎写下第一条匿名评价。'}
+                    </div>
+                  ) : (
+                    commentsData.comments.map((c) => (
+                      <CommentCard
+                        key={c.id}
+                        comment={c}
+                        keyword={keyword}
+                        voteDisabled={commentsPlaceholder}
+                        onVote={handleVote}
+                        onReport={handleReport}
+                      />
+                    ))
+                  )}
+                </div>
+              </>
+            ) : commentsIsError ? (
+              <ErrorState
+                compact
+                error={commentsError}
+                onRetry={() => void refetchComments()}
+                retrying={commentsFetching}
+              />
             ) : (
-              <div>
-                {commentsData.comments.map((c) => (
-                  <article className="comment-card" style={{ padding: '14px 0' }} key={c.id}>
-                    {(c.source === 'local' || c.courseName || c.tags.length > 0) && (
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-                        {c.source === 'local' && (
-                          <span className="badge badge-warm">
-                            <Sparkles size={10} /> 本站新评
-                          </span>
-                        )}
-                        {c.courseName && (
-                          <Link to={`/course/${encodeURIComponent(c.courseName)}`} className="badge badge-accent">
-                            {c.courseName}
-                          </Link>
-                        )}
-                        {c.tags.map((tg) => (
-                          <span className="badge badge-neutral" key={tg}>
-                            #{tg}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="comment-content">
-                      <HighlightText text={c.content} query={keyword} />
-                    </div>
-
-                    <div className="comment-footer">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <div className="vote-pill" aria-label={`净票数 ${c.netVotes}`}>
-                          <button
-                            type="button"
-                            className={`vote-btn ${c.viewerVote === 1 ? 'active-up' : ''}`}
-                            onClick={() => voteMutation.mutate({ id: c.id, vote: c.viewerVote === 1 ? 0 : 1 })}
-                            aria-label="赞同"
-                            title="赞同"
-                          >
-                            <ThumbsUp size={12.5} />
-                          </button>
-                          <span
-                            className={`vote-count ${
-                              c.netVotes > 0 ? 'is-pos' : c.netVotes < 0 ? 'is-neg' : ''
-                            }`}
-                          >
-                            {c.netVotes}
-                          </span>
-                          <button
-                            type="button"
-                            className={`vote-btn ${c.viewerVote === -1 ? 'active-down' : ''}`}
-                            onClick={() => voteMutation.mutate({ id: c.id, vote: c.viewerVote === -1 ? 0 : -1 })}
-                            aria-label="反对"
-                            title="反对"
-                          >
-                            <ThumbsDown size={12.5} />
-                          </button>
-                        </div>
-
-                        <span className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                          {c.date}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="comment-report-btn"
-                        onClick={async () => {
-                          try {
-                            await api.reportComment(c.id);
-                            showToast('已提交反馈', 'ok');
-                          } catch (err) {
-                            if (err instanceof ApiError && err.code === 'zju_campus_ip_required') {
-                              void qc.invalidateQueries({ queryKey: ['config'] });
-                            }
-                            showToast(err instanceof ApiError ? err.message : '操作失败，请稍后重试', 'warn');
-                          }
-                        }}
-                      >
-                        <Flag size={11.5} /> 举报
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
+              <CommentListSkeleton />
             )}
 
             {totalPages > 1 && (
@@ -1051,7 +1250,7 @@ export default function TeacherDetailPage() {
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => changePage((p) => Math.max(1, p - 1))}
                 >
                   上一页
                 </button>
@@ -1062,7 +1261,7 @@ export default function TeacherDetailPage() {
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => changePage((p) => Math.min(totalPages, p + 1))}
                 >
                   下一页
                 </button>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
 import { BookPlus, CheckCircle2, Plus, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
@@ -60,8 +60,9 @@ export default function AddEntityModal({
 
   const coursesQuery = useQuery({
     queryKey: ['entity-course-options', debouncedCourseSearch],
-    queryFn: () => api.listCourses(debouncedCourseSearch, 50),
+    queryFn: ({ signal }) => api.listCourses(debouncedCourseSearch, 50, { signal }),
     enabled: open && activeTab === 'course' && !presetCourse,
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
 
@@ -197,6 +198,20 @@ export default function AddEntityModal({
     setError(null);
     onClose();
   }
+
+  // Escape closes the modal; a nested CustomSelect handles (and prevents) its own Escape first.
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      setTab(null);
+      setSubmittedMsg(null);
+      setError(null);
+      onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   return (
     <AnimatePresence>
@@ -393,13 +408,16 @@ export default function AddEntityModal({
                   {courses.length > 0 && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
                       {courses.map((c) => (
-                        <span
+                        <button
+                          type="button"
                           key={c}
                           className="chip active"
+                          aria-label={`移除课程 ${c}`}
+                          title="点击移除"
                           onClick={() => setCourses((prev) => prev.filter((x) => x !== c))}
                         >
-                          {c} <X size={12} />
-                        </span>
+                          {c} <X size={12} aria-hidden="true" />
+                        </button>
                       ))}
                     </div>
                   )}

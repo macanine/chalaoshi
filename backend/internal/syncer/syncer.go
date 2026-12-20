@@ -41,8 +41,9 @@ type Syncer struct {
 	staleAfter time.Duration
 
 	queue   chan task
-	mu      sync.Mutex
+	mu      sync.Mutex // guards pending and closed
 	pending map[string]struct{}
+	closed  bool
 	wg      sync.WaitGroup
 }
 
@@ -69,7 +70,16 @@ func New(up *upstream.Client, db *store.Store, c *cache.MultiCache, enabled bool
 }
 
 func (s *Syncer) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	// Flip the flag under the same lock enqueue() sends under, so no producer (including the
+	// workers themselves, which enqueue follow-up tasks) can send on the closed channel.
+	s.closed = true
 	close(s.queue)
+	s.mu.Unlock()
 	s.wg.Wait()
 }
 
@@ -117,19 +127,18 @@ func (s *Syncer) EnqueueTeacherByName(name string) {
 
 func (s *Syncer) enqueue(key string, t task) {
 	s.mu.Lock()
-	if _, exists := s.pending[key]; exists {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return
 	}
-	s.pending[key] = struct{}{}
-	s.mu.Unlock()
-
+	if _, exists := s.pending[key]; exists {
+		return
+	}
+	// Non-blocking send, so holding the lock here is cheap.
 	select {
 	case s.queue <- t:
-	default:
-		s.mu.Lock()
-		delete(s.pending, key)
-		s.mu.Unlock()
+		s.pending[key] = struct{}{}
+	default: // queue full: drop, a later request will re-enqueue
 	}
 }
 

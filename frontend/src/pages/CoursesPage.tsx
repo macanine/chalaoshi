@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'motion/react';
 import { Plus, Search, X } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, isNotFound } from '../lib/api';
 import { prefetchTeacherPage } from '../lib/boot';
 import { usePageMeta } from '../lib/pageMeta';
 import { gpaColor, gpaNum, scaleColor } from '../lib/colorScale';
@@ -14,6 +14,8 @@ import HeroHorizon from '../components/HeroHorizon';
 import HighlightText from '../components/HighlightText';
 import ScoreBadge from '../components/ScoreBadge';
 import AddEntityModal from '../components/AddEntityModal';
+import { CourseGridSkeleton } from '../components/Skeletons';
+import { ErrorState } from '../components/StateViews';
 
 type RowSort = 'gpa' | 'score' | 'count';
 
@@ -32,6 +34,7 @@ export default function CoursesPage() {
   const [activeIdx, setActiveIdx] = useState(-1);
   const [rowSort, setRowSort] = useState<RowSort>('gpa');
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [composing, setComposing] = useState(false);
 
   const rawX = useMotionValue(50);
   const rawY = useMotionValue(42);
@@ -46,13 +49,15 @@ export default function CoursesPage() {
     setActiveIdx(-1);
   }, [selectedCourse]);
 
+  // Debounce, but never while an IME composition is in flight (pinyin letters are not a query).
   useEffect(() => {
+    if (composing) return;
     const t = setTimeout(() => {
       setDebounced(query.trim());
       setActiveIdx(-1);
     }, 150);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, composing]);
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
@@ -66,13 +71,13 @@ export default function CoursesPage() {
 
   const { data: recent } = useQuery({
     queryKey: ['recent'],
-    queryFn: api.getRecent,
+    queryFn: ({ signal }) => api.getRecent({ signal }),
     staleTime: 30 * 1000,
   });
 
   const { data: suggestCourses, isFetching: suggestLoading } = useQuery({
     queryKey: ['courses-suggest', debounced],
-    queryFn: () => api.listCourses(debounced, 10),
+    queryFn: ({ signal }) => api.listCourses(debounced, 10, { signal }),
     enabled: dropdownOpen && debounced.length > 0,
     placeholderData: keepPreviousData,
     staleTime: 60 * 1000,
@@ -110,19 +115,33 @@ export default function CoursesPage() {
     }
   }
 
-  const { data: courseList } = useQuery({
+  const {
+    data: courseList,
+    isError: courseListError,
+    error: courseListErr,
+    isFetching: courseListFetching,
+    refetch: refetchCourseList,
+  } = useQuery({
     queryKey: ['courses-list', ''],
-    queryFn: () => api.listCourses('', 36),
+    queryFn: ({ signal }) => api.listCourses('', 36, { signal }),
     enabled: !selectedCourse,
     staleTime: 60 * 1000,
   });
 
-  const { data: detail, isLoading: detailLoading } = useQuery({
+  const {
+    data: detail,
+    isLoading: detailLoading,
+    error: detailError,
+    isFetching: detailFetching,
+    refetch: refetchDetail,
+  } = useQuery({
     queryKey: ['course', selectedCourse],
-    queryFn: () => api.getCourseDetail(selectedCourse),
+    queryFn: ({ signal }) => api.getCourseDetail(selectedCourse, { signal }),
     enabled: Boolean(selectedCourse),
     staleTime: 60 * 1000,
   });
+  const detailMissing = !detail && isNotFound(detailError);
+  const detailFailed = !detail && Boolean(detailError) && !detailMissing;
 
   const displayCourse = detail?.course || selectedCourse;
   const variantCount = detail?.variants?.length ?? 0;
@@ -132,19 +151,29 @@ export default function CoursesPage() {
     displayCourse ? `查看浙江大学《${displayCourse}》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。` : '按课程查询浙大不同任课教师的历史平均绩点、标准差和样本量，结合匿名评价辅助选课。'
   );
 
-  const sortedRows = (() => {
+  const sortedRows = useMemo(() => {
     if (!detail?.rows) return [];
-    return [...detail.rows].sort((a, b) => {
+    const sorted = [...detail.rows].sort((a, b) => {
       if (rowSort === 'score') return (b.scoreNum ?? -1) - (a.scoreNum ?? -1);
       if (rowSort === 'count') return b.sampleCount - a.sampleCount;
       return gpaNum(b.gpa) - gpaNum(a.gpa);
     });
-  })();
+    // Stable identity per teacher (+ merged course variant) so re-sorting reorders rows instead of remounting them.
+    const seen = new Map<string, number>();
+    return sorted.map((row) => {
+      const base = `${row.tid || row.teacher}|${row.variant ?? ''}`;
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return { row, key: n ? `${base}#${n}` : base };
+    });
+  }, [detail, rowSort]);
 
-  const gpaNums = sortedRows.map((r) => gpaNum(r.gpa)).filter((n) => n >= 0);
-  const minG = gpaNums.length ? Math.min(...gpaNums) : 0;
-  const maxG = gpaNums.length ? Math.max(...gpaNums) : 0;
-  const rangeG = maxG - minG;
+  const { minG, rangeG } = useMemo(() => {
+    const nums = sortedRows.map(({ row }) => gpaNum(row.gpa)).filter((n) => n >= 0);
+    const lo = nums.length ? Math.min(...nums) : 0;
+    const hi = nums.length ? Math.max(...nums) : 0;
+    return { minG: lo, rangeG: hi - lo };
+  }, [sortedRows]);
 
   function onHeroPointerMove(e: React.PointerEvent<HTMLElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -197,6 +226,11 @@ export default function CoursesPage() {
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setDropdownOpen(true);
+                }}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={(e) => {
+                  setQuery(e.currentTarget.value);
+                  setComposing(false);
                 }}
                 placeholder="搜课程，如微积分…"
                 aria-label="搜索课程绩点"
@@ -315,9 +349,11 @@ export default function CoursesPage() {
                 <h1 className="section-title" style={{ fontSize: 18 }}>
                   {displayCourse}
                 </h1>
-                <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                  {variantCount > 1 ? `${sortedRows.length} 条记录` : `${sortedRows.length} 位老师`}
-                </span>
+                {detail && (
+                  <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                    {variantCount > 1 ? `${sortedRows.length} 条记录` : `${sortedRows.length} 位老师`}
+                  </span>
+                )}
                 {variantCount > 1 && (
                   <span
                     className="course-variant-pill"
@@ -355,21 +391,23 @@ export default function CoursesPage() {
             </div>
 
             {detailLoading ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {[0, 1, 2, 3].map((i) => (
                   <div key={i} className="skeleton" style={{ height: 54, borderRadius: 12 }} />
                 ))}
               </div>
+            ) : detailFailed ? (
+              <ErrorState error={detailError} onRetry={() => void refetchDetail()} retrying={detailFetching} />
             ) : sortedRows.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '36px 16px' }}>
-                <p style={{ margin: '0 0 14px', color: 'var(--ink-muted)' }}>暂无绩点记录。</p>
+                <p style={{ margin: '0 0 14px', color: 'var(--ink-muted)' }}>暂无该课程绩点记录。</p>
                 <button type="button" className="btn btn-accent" onClick={() => setAddModalOpen(true)}>
                   <Plus size={15} /> 上报首个绩点
                 </button>
               </div>
             ) : (
               <div className="gpa-list">
-                {sortedRows.map((row, idx) => {
+                {sortedRows.map(({ row, key }, idx) => {
                   const gVal = gpaNum(row.gpa);
                   const gColor =
                     rangeG > 0 && gVal >= 0
@@ -387,7 +425,7 @@ export default function CoursesPage() {
                     <Link
                       className="gpa-row"
                       to={targetHref}
-                      key={`${row.teacher}-${idx}`}
+                      key={key}
                       onMouseEnter={() => {
                         if (row.tid) prefetchTeacherPage(qc, row.tid);
                       }}
@@ -445,7 +483,13 @@ export default function CoursesPage() {
             </button>
           </div>
 
-          <CourseGrid courses={courseList?.courses ?? []} />
+          {courseList ? (
+            <CourseGrid courses={courseList.courses} />
+          ) : courseListError ? (
+            <ErrorState error={courseListErr} onRetry={() => void refetchCourseList()} retrying={courseListFetching} />
+          ) : (
+            <CourseGridSkeleton />
+          )}
         </section>
       )}
 
