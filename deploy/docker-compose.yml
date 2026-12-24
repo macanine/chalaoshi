@@ -81,8 +81,8 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 deploy/.env 中设置强口令 ADMIN_PASSWORD}
       # 匿名投票 / 访客哈希盐 — 生产环境务必随机生成
       VOTER_HASH_SALT: ${VOTER_HASH_SALT:?请在 deploy/.env 中设置随机盐 VOTER_HASH_SALT}
-      # 浙大教育网 / 校园网写入校验
-      ZJU_IP_ONLY_WRITE: ${ZJU_IP_ONLY_WRITE:-true}
+      # 浙大教育网 / 校园网写入校验（当前默认暂时关闭，设为 true 重新开启）
+      ZJU_IP_ONLY_WRITE: ${ZJU_IP_ONLY_WRITE:-false}
       ZJU_ALLOWED_CIDRS: ${ZJU_ALLOWED_CIDRS:-}
       ALLOW_LOOPBACK_WRITE: ${ALLOW_LOOPBACK_WRITE:-false}
       TRUST_PROXY: ${TRUST_PROXY:-true}

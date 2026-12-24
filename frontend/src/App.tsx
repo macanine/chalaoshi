@@ -8,6 +8,7 @@ import {
   BookOpen,
   Code2,
   Compass,
+  MapPin,
   Monitor,
   Moon,
   Search,
@@ -116,11 +117,12 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function Shell() {
-  useQuery({
+  const { data: siteConfig } = useQuery({
     queryKey: ['config'],
     queryFn: ({ signal }) => api.getConfig({ signal }),
     staleTime: 30_000,
-    refetchOnWindowFocus: (query) => query.state.data?.campusVerified ? false : 'always',
+    refetchOnWindowFocus: (query) =>
+      query.state.data?.campusWriteRequired && !query.state.data?.campusVerified ? 'always' : false,
     refetchOnReconnect: 'always',
   });
   const location = useLocation();
@@ -321,6 +323,32 @@ function Shell() {
           </Suspense>
         </ErrorBoundary>
       </main>
+
+      {!pathname.startsWith('/_ops') && (
+        <footer className="site-footer" aria-label="当前网络信息">
+          <div className="container site-footer-inner">
+            {siteConfig?.clientIp && (
+              <span className="site-footer-ip">
+                <MapPin size={12} aria-hidden="true" />
+                <span>当前 IP</span>
+                <code className="site-footer-ip-addr tabular">{siteConfig.clientIp}</code>
+                {siteConfig.clientIpLocation && (
+                  <>
+                    <span className="site-footer-sep" aria-hidden="true">·</span>
+                    <span>{siteConfig.clientIpLocation}</span>
+                  </>
+                )}
+                {siteConfig.isZjuCampus && (
+                  <>
+                    <span className="site-footer-sep" aria-hidden="true">·</span>
+                    <span className="site-footer-campus">已识别为浙大校园网</span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </footer>
+      )}
 
       <nav className="mobile-nav" aria-label="底部导航">
         {NAV_ITEMS.map(({ to, label, match, icon: Icon, preload }) => {

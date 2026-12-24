@@ -80,7 +80,7 @@ func Load() Config {
 		SiteURL:                     strings.TrimRight(envStr("SITE_URL", ""), "/"),
 		SkillsDir:                   envStr("SKILLS_DIR", "../public/skills"),
 		TrustProxy:                  envBool("TRUST_PROXY", false),
-		ZJUWriteOnly:                envBool("ZJU_IP_ONLY_WRITE", true),
+		ZJUWriteOnly:                envBool("ZJU_IP_ONLY_WRITE", false),
 		ZJUExtraCIDRs:               parseList(envStr("ZJU_ALLOWED_CIDRS", "")),
 		AllowLoopbackWrite:          envBool("ALLOW_LOOPBACK_WRITE", false),
 		AdminPassword:               envStr("ADMIN_PASSWORD", "chalaoshi-pro-ops"),

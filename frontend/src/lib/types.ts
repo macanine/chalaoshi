@@ -191,6 +191,7 @@ export interface SiteConfig {
   isZjuCampus: boolean;
   campusVerified: boolean;
   clientIp: string;
+  clientIpLocation?: string;
   stats: SiteStats;
 }
 

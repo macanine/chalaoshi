@@ -31,6 +31,7 @@ type Server struct {
 	syncer    *syncer.Syncer
 	turnstile *security.TurnstileVerifier
 	zjuIP     *security.IPAllowlist
+	ipGeo     *security.IPGeoResolver
 	campusKey []byte
 	channel   *security.ChannelGuard
 	readRL    *cache.RateLimiter
@@ -58,6 +59,7 @@ func NewServer(
 		syncer:    syn,
 		turnstile: security.NewTurnstileVerifier(cfg.TurnstileSecret),
 		zjuIP:     security.NewZJUAllowlist(cfg.ZJUExtraCIDRs, cfg.AllowLoopbackWrite),
+		ipGeo:     security.NewIPGeoResolver(),
 		campusKey: []byte(campusKey),
 		channel:   security.NewChannelGuard(cfg.VoterSalt),
 		readRL:    cache.NewRateLimiter(50000, time.Minute),
@@ -207,9 +209,10 @@ func (s *Server) withWriteLimit(h http.HandlerFunc) http.HandlerFunc {
 		ip := security.ClientIP(r, s.cfg.TrustProxy)
 		if s.cfg.ZJUWriteOnly && !s.verifyCampus(w, r, s.zjuIP.Allows(ip)) {
 			s.writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":    "请先连接浙大校园网或 ZJU VPN 完成一次认证，之后本浏览器可在校外提交。",
-				"code":     "zju_campus_ip_required",
-				"clientIp": ip,
+				"error":            "请先连接浙大校园网或 ZJU VPN 完成一次认证，之后本浏览器可在校外提交。",
+				"code":             "zju_campus_ip_required",
+				"clientIp":         ip,
+				"clientIpLocation": s.clientIPLocation(r.Context(), ip),
 			})
 			return
 		}
@@ -607,12 +610,20 @@ func (s *Server) siteStats(ctx context.Context) (store.SiteStats, error) {
 	return cache.GetOrLoad(ctx, s.cache, "stats", 30*time.Second, 2*time.Minute, s.db.GetStats)
 }
 
+func (s *Server) clientIPLocation(ctx context.Context, ip string) string {
+	if s.ipGeo == nil {
+		return ""
+	}
+	return s.ipGeo.Lookup(ctx, ip)
+}
+
 func (s *Server) handleV2Config(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	stats, _ := s.siteStats(r.Context())
 	ip := security.ClientIP(r, s.cfg.TrustProxy)
 	onCampus := s.zjuIP.Allows(ip)
 	verified := s.verifyCampus(w, r, onCampus)
+	ipLocation := s.clientIPLocation(r.Context(), ip)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"turnstileEnabled":    s.turnstile.Enabled(),
 		"turnstileSiteKey":    s.cfg.TurnstileSiteKey,
@@ -621,6 +632,7 @@ func (s *Server) handleV2Config(w http.ResponseWriter, r *http.Request) {
 		"isZjuCampus":         onCampus,
 		"campusVerified":      verified,
 		"clientIp":            ip,
+		"clientIpLocation":    ipLocation,
 		"stats":               stats,
 	})
 }

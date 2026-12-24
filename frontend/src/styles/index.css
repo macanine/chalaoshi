@@ -204,7 +204,51 @@ input[type='checkbox'] {
 
 .page-main {
   flex: 1 0 auto;
-  padding-block: 18px 96px;
+  padding-block: 18px 56px;
+}
+
+.site-footer {
+  flex-shrink: 0;
+  padding: 12px 0 28px;
+}
+
+.site-footer-inner {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.site-footer-ip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.site-footer-ip svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.site-footer-ip-addr {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.site-footer-sep {
+  opacity: 0.55;
+}
+
+.site-footer-campus {
+  color: var(--green);
+  font-weight: 500;
 }
 
 .route-stage {
@@ -2896,7 +2940,7 @@ html[data-theme='dark'] .dynamic-island-toast {
 
 .verification {
   display: grid;
-  gap: 8px;
+  gap: 5px;
   margin-bottom: 12px;
 }
 
@@ -2929,6 +2973,44 @@ html[data-theme='dark'] .dynamic-island-toast {
   cursor: pointer;
   font-weight: 500;
   min-height: 28px;
+}
+
+.verification-ip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.verification-ip svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.verification-ip-text {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  min-width: 0;
+}
+
+.verification-ip-addr {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.verification-ip-sep {
+  opacity: 0.55;
+}
+
+.verification-ip-campus {
+  color: var(--green);
+  font-weight: 500;
 }
 
 /* Score Histogram */
@@ -3837,7 +3919,10 @@ html:has(.modal-backdrop, .cselect-mobile-backdrop) {
     right: 10px;
   }
   .page-main {
-    padding-block: 10px calc(var(--nav-height) + 24px);
+    padding-block: 10px 24px;
+  }
+  .site-footer {
+    padding: 8px 0 calc(var(--nav-height) + 16px);
   }
   .hero-spotlight {
     display: none;

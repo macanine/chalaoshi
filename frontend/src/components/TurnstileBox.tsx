@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import { MapPin, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
@@ -99,6 +99,11 @@ export default function TurnstileBox({
 
   if (!config) return null;
   const blockedByCampus = config.campusWriteRequired && !config.campusVerified;
+  const statusText = config.campusWriteRequired
+    ? '校园网认证已通过 · 匿名提交'
+    : config.turnstileEnabled
+      ? '匿名提交 · 已启用防刷保护'
+      : '匿名提交 · 暂不限制校园网';
 
   return (
     <div className="verification">
@@ -114,10 +119,31 @@ export default function TurnstileBox({
         ) : (
           <>
             <ShieldCheck size={14} style={{ color: 'var(--green)' }} />
-            <span>{config.campusWriteRequired ? '校园网认证已通过 · 匿名提交' : '匿名提交 · 已启用防刷保护'}</span>
+            <span>{statusText}</span>
           </>
         )}
       </div>
+      {config.clientIp && (
+        <div className="verification-ip">
+          <MapPin size={14} aria-hidden="true" />
+          <span className="verification-ip-text">
+            <span>当前 IP</span>
+            <code className="verification-ip-addr tabular">{config.clientIp}</code>
+            {config.clientIpLocation && (
+              <>
+                <span className="verification-ip-sep" aria-hidden="true">·</span>
+                <span>{config.clientIpLocation}</span>
+              </>
+            )}
+            {config.isZjuCampus && (
+              <>
+                <span className="verification-ip-sep" aria-hidden="true">·</span>
+                <span className="verification-ip-campus">校园网</span>
+              </>
+            )}
+          </span>
+        </div>
+      )}
       {config.turnstileEnabled && config.turnstileSiteKey && <div ref={containerRef} />}
     </div>
   );
