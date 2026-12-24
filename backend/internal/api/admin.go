@@ -189,6 +189,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminCacheFlush(w http.ResponseWriter, r *http.Request) {
 	s.cache.DeletePrefix(r.Context(), "")
+	if s.search != nil {
+		s.search.MarkDirty()
+	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -297,7 +300,8 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
-		s.cache.DeletePrefix(r.Context(), "course:"+course.Name)
+		s.invalidateCourseCache(r.Context(), in.Name)
+		s.invalidateCourseCache(r.Context(), course.Name)
 		if tidPtr != nil {
 			s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", *tidPtr))
 		}
@@ -326,7 +330,7 @@ func (s *Server) handleAdminApproveSubmission(w http.ResponseWriter, r *http.Req
 			s.writeMutationError(w, "apply_failed", err)
 			return
 		}
-		s.cache.DeletePrefix(r.Context(), "course:"+in.CourseName)
+		s.invalidateCourseCache(r.Context(), in.CourseName)
 		if tidPtr != nil {
 			s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", *tidPtr))
 		}
@@ -481,6 +485,7 @@ func (s *Server) handleAdminSetCommentStatus(w http.ResponseWriter, r *http.Requ
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
+	s.invalidateGlobalCaches(r.Context())
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -501,6 +506,7 @@ func (s *Server) handleAdminDeleteComment(w http.ResponseWriter, r *http.Request
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
+	s.invalidateGlobalCaches(r.Context())
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -543,7 +549,11 @@ func (s *Server) handleAdminCreateCourse(w http.ResponseWriter, r *http.Request)
 		s.writeMutationError(w, "create_failed", err)
 		return
 	}
-	s.cache.DeletePrefix(r.Context(), "course:"+course.Name)
+	s.invalidateCourseCache(r.Context(), body.Name)
+	s.invalidateCourseCache(r.Context(), course.Name)
+	if tidPtr != nil {
+		s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", *tidPtr))
+	}
 	s.invalidateGlobalCaches(r.Context())
 	s.writeJSON(w, http.StatusCreated, map[string]any{"course": course})
 }
@@ -563,7 +573,7 @@ func (s *Server) handleAdminDeleteCourse(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusInternalServerError, "delete_failed", "删除失败")
 		return
 	}
-	s.cache.DeletePrefix(r.Context(), "course:"+name)
+	s.invalidateCourseCache(r.Context(), name)
 	s.invalidateGlobalCaches(r.Context())
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

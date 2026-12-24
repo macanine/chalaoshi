@@ -25,6 +25,7 @@ export default function AddEntityModal({
 }: Props) {
   const [tab, setTab] = useState<'teacher' | 'course' | null>(null);
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
@@ -95,14 +96,27 @@ export default function AddEntityModal({
       setDebouncedCourseSearch('');
       return;
     }
+    setTeacherName('');
+    setCollege('');
+    setTitle('');
+    setDepartment('');
+    setEmail('');
+    setOffice('');
+    setResearchAreas('');
+    setCourseDraft('');
+    setCourses([]);
     setCourseName(presetCourse ?? '');
     setCustomCourse(false);
     setCourseSearch('');
     setDebouncedCourseSearch('');
+    setCourseCode('');
+    setCourseCollege('');
     setLinkTeacherName(presetTeacher?.name ?? '');
+    setGpaStr('');
     setError(null);
     setSubmittedMsg(null);
-  }, [open, presetCourse, presetTeacher?.name]);
+    setTurnstileToken('');
+  }, [open, presetCourse, presetTeacher?.name, presetTeacher?.tid]);
 
   function pushCourseChip() {
     const c = courseDraft.trim();
@@ -147,8 +161,10 @@ export default function AddEntityModal({
       setCourseDraft('');
       setCourses([]);
       setSubmittedMsg(res.message || '已提交审核，管理员核验通过后自动收录');
+      setTurnstileReset((n) => n + 1);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '提交失败，请重试');
+      setTurnstileReset((n) => n + 1);
     } finally {
       setSubmitting(false);
     }
@@ -185,8 +201,10 @@ export default function AddEntityModal({
       setGpaStr('');
       setCourseCode('');
       setSubmittedMsg(res.message || '已提交审核，管理员核验通过后上线');
+      setTurnstileReset((n) => n + 1);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '提交失败，请重试');
+      setTurnstileReset((n) => n + 1);
     } finally {
       setSubmitting(false);
     }
@@ -388,7 +406,7 @@ export default function AddEntityModal({
                       value={courseDraft}
                       onChange={(e) => setCourseDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           pushCourseChip();
                         }
@@ -423,7 +441,7 @@ export default function AddEntityModal({
                   )}
                 </div>
 
-                <TurnstileBox onToken={setTurnstileToken} />
+                <TurnstileBox onToken={setTurnstileToken} resetKey={turnstileReset} />
                 {error && (
                   <p style={{ color: 'var(--red)', fontSize: 13.5, margin: '0 0 12px' }}>{error}</p>
                 )}
@@ -534,7 +552,7 @@ export default function AddEntityModal({
                     />
                   </div>
                 )}
-                <TurnstileBox onToken={setTurnstileToken} />
+                <TurnstileBox onToken={setTurnstileToken} resetKey={turnstileReset} />
                 {error && (
                   <p style={{ color: 'var(--red)', fontSize: 13.5, margin: '0 0 12px' }}>{error}</p>
                 )}

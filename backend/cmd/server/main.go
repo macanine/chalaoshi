@@ -13,6 +13,7 @@ import (
 	"chalaoshi-backend/internal/api"
 	"chalaoshi-backend/internal/cache"
 	"chalaoshi-backend/internal/config"
+	"chalaoshi-backend/internal/search"
 	"chalaoshi-backend/internal/store"
 	"chalaoshi-backend/internal/syncer"
 	"chalaoshi-backend/internal/upstream"
@@ -137,7 +138,16 @@ func main() {
 	syn := syncer.New(up, db, mc, cfg.UpstreamSyncEnable, cfg.SyncStaleAfter, cfg.SyncWorkers)
 	defer syn.Close()
 
-	srv := api.NewServer(cfg, db, mc, up, syn, campusKey)
+	eng := search.New(db)
+	syn.SetOnMutate(eng.MarkDirty)
+	if err := eng.RefreshNow(ctx); err != nil {
+		log.Printf("[search] initial snapshot warning (will retry in background): %v", err)
+		eng.MarkDirty()
+	}
+	eng.Start(5 * time.Minute)
+	defer eng.Close()
+
+	srv := api.NewServer(cfg, db, mc, eng, up, syn, campusKey)
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Routes(),

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useSpring } from 'motion/react';
 import {
   ArrowUpRight,
@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { prefetchTeacherPage } from '../lib/boot';
+import { gpaColor } from '../lib/colorScale';
 import { usePageMeta } from '../lib/pageMeta';
+import { useTheme } from '../lib/theme';
 import CourseGrid from '../components/CourseGrid';
 import { HeroBrandLockup } from '../components/BrandMark';
 import HeroHorizon from '../components/HeroHorizon';
@@ -32,6 +34,8 @@ type DropItem =
   | { kind: 'course'; key: string; name: string; title: string; sub: string }
   | { kind: 'college'; key: string; name: string; title: string };
 
+const SEARCH_PAGE_SIZE = 24;
+
 // Survives unmounts so coming back from a teacher/course page restores the tab the visitor was browsing.
 let lastDiscoverTab: DiscoverTab = 'top';
 
@@ -45,7 +49,7 @@ function EmptyHint({ text }: { text: string }) {
 
 /**
  * The search input and its suggestion dropdown own all per-keystroke state, so typing never
- * re-renders the (potentially 48-card) result grid or the discover lists living in HomePage.
+ * re-renders the result grid or discover lists living in HomePage.
  */
 function HomeSearchBox({
   urlQ,
@@ -66,6 +70,7 @@ function HomeSearchBox({
   const [activeIdx, setActiveIdx] = useState(-1);
   const composingRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setInput(urlQ);
@@ -74,10 +79,16 @@ function HomeSearchBox({
 
   useEffect(() => {
     if (composingRef.current) return;
-    const t = setTimeout(() => {
-      setDebouncedQ(input.trim());
+    const trimmed = input.trim();
+    if (!trimmed) {
+      setDebouncedQ('');
       setActiveIdx(-1);
-    }, 150);
+      return;
+    }
+    const t = setTimeout(() => {
+      setDebouncedQ(trimmed);
+      setActiveIdx(-1);
+    }, 100);
     return () => clearTimeout(t);
   }, [input]);
 
@@ -91,6 +102,7 @@ function HomeSearchBox({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  // Shared queryKey ['suggest', debouncedQ, 8] with CommandPalette for shared instant cache.
   const {
     data: suggest,
     isFetching: suggestLoading,
@@ -98,7 +110,7 @@ function HomeSearchBox({
     error: suggestErr,
     refetch: refetchSuggest,
   } = useQuery({
-    queryKey: ['suggest', debouncedQ],
+    queryKey: ['suggest', debouncedQ, 8],
     queryFn: ({ signal }) => api.suggest({ q: debouncedQ, limit: 8 }, { signal }),
     enabled: dropdownOpen && debouncedQ.length > 0,
     placeholderData: keepPreviousData,
@@ -124,7 +136,7 @@ function HomeSearchBox({
         key: `c-${c.id}`,
         name: c.name,
         title: c.name,
-        sub: `${c.teacherCount} 位老师${c.avgGpa ? ` · 均绩 ${c.avgGpa.toFixed(2)}` : ''}`,
+        sub: `${c.teacherCount} 位老师${c.avgGpa != null ? ` · 均绩 ${c.avgGpa.toFixed(2)}` : ''}`,
       });
     }
     for (const col of suggest.colleges.slice(0, 3)) {
@@ -144,12 +156,12 @@ function HomeSearchBox({
 
   function pickDropItem(item: DropItem) {
     setDropdownOpen(false);
+    inputRef.current?.blur();
     if (item.kind === 'teacher') {
       navigate(`/teacher/${item.tid}`);
     } else if (item.kind === 'course') {
       navigate(`/course/${encodeURIComponent(item.name)}`);
     } else {
-      // The college filter replaces the typed query, so clear the box instead of leaving stale text behind.
       setInput('');
       setDebouncedQ('');
       setActiveIdx(-1);
@@ -167,12 +179,18 @@ function HomeSearchBox({
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (flatItems.length > 0) {
-        setActiveIdx((i) => (i + 1) % flatItems.length);
+        const next = (activeIdx + 1) % flatItems.length;
+        setActiveIdx(next);
+        const target = flatItems[next];
+        if (target?.kind === 'teacher') prefetchTeacherPage(qc, target.tid);
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (flatItems.length > 0) {
-        setActiveIdx((i) => (i <= 0 ? flatItems.length - 1 : i - 1));
+        const next = activeIdx <= 0 ? flatItems.length - 1 : activeIdx - 1;
+        setActiveIdx(next);
+        const target = flatItems[next];
+        if (target?.kind === 'teacher') prefetchTeacherPage(qc, target.tid);
       }
     } else if (e.key === 'Home') {
       e.preventDefault();
@@ -193,6 +211,7 @@ function HomeSearchBox({
       return;
     }
     setDropdownOpen(false);
+    inputRef.current?.blur();
     onSearch(input.trim());
   }
 
@@ -211,8 +230,10 @@ function HomeSearchBox({
       <form className="super-search-box" onSubmit={onSubmit} role="search">
         <Search size={18} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
         <input
+          ref={inputRef}
           className="super-search-input"
           type="search"
+          enterKeyHint="search"
           value={input}
           onFocus={() => setDropdownOpen(true)}
           onKeyDown={onInputKeyDown}
@@ -229,7 +250,7 @@ function HomeSearchBox({
             setInput(val);
             setDebouncedQ(val.trim());
           }}
-          placeholder="搜老师、课程或学院…"
+          placeholder="搜老师、拼音、课程或学院…"
           aria-label="全局搜索老师、课程或学院"
           autoComplete="off"
           spellCheck={false}
@@ -239,11 +260,13 @@ function HomeSearchBox({
             type="button"
             className="icon-btn"
             style={{ width: 30, height: 30, border: 'none', background: 'transparent' }}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setInput('');
               setDebouncedQ('');
               setActiveIdx(-1);
               if (urlQ) onSearch('');
+              inputRef.current?.focus();
             }}
             aria-label="清除搜索"
           >
@@ -265,7 +288,7 @@ function HomeSearchBox({
             initial={{ opacity: 0, y: -6, scale: 0.986 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -5, scale: 0.988 }}
-            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
           >
             {flatItems.length === 0 && suggestError ? (
               <ErrorState compact error={suggestErr} onRetry={() => void refetchSuggest()} retrying={suggestLoading} />
@@ -283,9 +306,10 @@ function HomeSearchBox({
               </div>
             ) : flatItems.length === 0 ? (
               <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 13.5, color: 'var(--ink-muted)' }}>
-                暂未找到「{debouncedQ}」，按回车回源检索或
+                暂未找到「{debouncedQ}」，试试拼音或课程简称，或
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     setDropdownOpen(false);
                     onOpenAdd('teacher');
@@ -315,6 +339,7 @@ function HomeSearchBox({
                           role="option"
                           aria-selected={idx === activeIdx}
                           className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
+                          onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => {
                             setActiveIdx(idx);
                             if (item.kind === 'teacher') prefetchTeacherPage(qc, item.tid);
@@ -346,6 +371,7 @@ function HomeSearchBox({
                           role="option"
                           aria-selected={idx === activeIdx}
                           className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
+                          onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setActiveIdx(idx)}
                           onClick={() => pickDropItem(item)}
                         >
@@ -375,6 +401,7 @@ function HomeSearchBox({
                           role="option"
                           aria-selected={idx === activeIdx}
                           className={`dropdown-item ${idx === activeIdx ? 'selected' : ''}`}
+                          onMouseDown={(e) => e.preventDefault()}
                           onMouseEnter={() => setActiveIdx(idx)}
                           onClick={() => pickDropItem(item)}
                         >
@@ -409,8 +436,12 @@ function HomeSearchBox({
 
 export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | 'course') => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  usePageMeta('查老师 Pro · 浙江大学匿名教评与选课绩点平台', '查询浙江大学教师评价、授课课程、点名情况和历史绩点，按姓名、拼音或学院查找老师，参考同学的匿名选课体验。',
-    ['q', 'college', 'sort', 'minScore'].some((key) => searchParams.has(key)));
+  const { dark } = useTheme();
+  usePageMeta(
+    '查老师 Pro · 浙江大学匿名教评与选课绩点平台',
+    '查询浙江大学教师评价、授课课程、点名情况和历史绩点，按姓名、拼音或学院查找老师，参考同学的匿名选课体验。',
+    ['q', 'college', 'sort', 'minScore'].some((key) => searchParams.has(key))
+  );
 
   const urlQ = searchParams.get('q') ?? '';
   const urlCollege = searchParams.get('college') ?? '';
@@ -457,31 +488,56 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
   });
 
   const isFiltering = Boolean(urlQ || urlCollege || urlMinScore > 0 || urlSort !== 'relevance');
+  const hasSecondaryFilters = Boolean(urlCollege || urlMinScore > 0 || urlSort !== 'relevance');
 
   const {
-    data: searchList,
+    data: searchPages,
     isError: searchIsError,
     error: searchError,
     isFetching: searchFetching,
+    isFetchingNextPage,
     isPlaceholderData: searchIsPlaceholder,
+    hasNextPage,
+    fetchNextPage,
     refetch: refetchSearch,
-  } = useQuery({
+  } = useInfiniteQuery({
     queryKey: ['teachers', urlQ, urlCollege, urlSort, urlMinScore],
-    queryFn: ({ signal }) =>
+    queryFn: ({ pageParam = 0, signal }) =>
       api.listTeachers(
         {
           q: urlQ,
           college: urlCollege,
           sort: urlSort,
           minScore: urlMinScore,
-          limit: 48,
+          limit: SEARCH_PAGE_SIZE,
+          offset: pageParam,
         },
         { signal }
       ),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.offset + lastPage.teachers.length : undefined),
     enabled: isFiltering,
     placeholderData: keepPreviousData,
     staleTime: 45 * 1000,
   });
+
+  const teachers = useMemo(() => {
+    if (!searchPages) return [];
+    const seen = new Set<string>();
+    const out = [];
+    for (const page of searchPages.pages) {
+      for (const t of page.teachers) {
+        if (!seen.has(t.tid)) {
+          seen.add(t.tid);
+          out.push(t);
+        }
+      }
+    }
+    return out;
+  }, [searchPages]);
+
+  const totalTeachers = searchPages?.pages[0]?.total ?? teachers.length;
+  const relatedCourses = searchPages?.pages[0]?.courses ?? [];
 
   function applySearch(next: { q?: string; college?: string; sort?: string; minScore?: number }) {
     const sp = new URLSearchParams(searchParams);
@@ -531,8 +587,7 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
                 <Link
                   key={`${item.name}-${idx}`}
                   to={item.tid ? `/teacher/${item.tid}` : `/?q=${encodeURIComponent(item.name)}`}
-                  className="chip"
-                  style={{ height: 28, padding: '0 11px', fontSize: 12 }}
+                  className="chip recent-chip"
                 >
                   {item.name}
                 </Link>
@@ -554,86 +609,148 @@ export default function HomePage({ onOpenAdd }: { onOpenAdd: (tab: 'teacher' | '
         {/* Active Search / Filter Results */}
         {isFiltering ? (
           <section style={{ marginTop: 10 }}>
-          <div className="filter-bar">
-            <div className="filter-bar-scroll">
-              {urlQ && (
-                <button type="button" className="chip active filter-query" onClick={() => applySearch({ q: '' })}>
-                  {urlQ} <X size={12} />
+            <div className="filter-bar">
+              <div className="filter-bar-scroll">
+                {urlQ && (
+                  <button type="button" className="chip active filter-query" onClick={() => applySearch({ q: '' })}>
+                    {urlQ} <X size={12} />
+                  </button>
+                )}
+                <CustomSelect
+                  className="filter-select filter-select-college"
+                  value={urlCollege}
+                  placeholder="全部学院"
+                  searchable
+                  ariaLabel="按学院筛选"
+                  options={[
+                    { value: '', label: '全部学院' },
+                    ...(discover?.colleges ?? []).map((c) => ({
+                      value: c.name,
+                      label: c.name,
+                      meta: c.teacherCount,
+                    })),
+                  ]}
+                  onChange={(v) => applySearch({ college: v })}
+                />
+                <CustomSelect
+                  className="filter-select filter-select-sort"
+                  value={urlSort}
+                  placeholder="综合相关"
+                  highlightWhenSet={urlSort !== 'relevance'}
+                  ariaLabel="排序方式"
+                  options={[
+                    { value: 'relevance', label: '综合相关' },
+                    { value: 'score_desc', label: '评分最高' },
+                    { value: 'comments_desc', label: '评论最多' },
+                    { value: 'ratings_desc', label: '人数最多' },
+                    { value: 'score_asc', label: '评分最低' },
+                  ]}
+                  onChange={(v) => applySearch({ sort: v })}
+                />
+                <button
+                  type="button"
+                  className={`chip ${urlMinScore >= 8 ? 'active' : ''}`}
+                  onClick={() => applySearch({ minScore: urlMinScore >= 8 ? 0 : 8 })}
+                >
+                  {urlMinScore > 8 ? `${urlMinScore}+ 分` : '高分 8+'}
                 </button>
+                {hasSecondaryFilters && (
+                  <button
+                    type="button"
+                    className="filter-reset-link"
+                    onClick={() => setSearchParams(urlQ ? { q: urlQ } : {})}
+                  >
+                    重置筛选
+                  </button>
+                )}
+              </div>
+              {searchPages && (
+                <div className="search-result-summary tabular">
+                  共找到 <strong>{totalTeachers}</strong> 位老师
+                  {relatedCourses.length > 0 && ` · ${relatedCourses.length} 门相关课程`}
+                </div>
               )}
-              <CustomSelect
-                className="filter-select filter-select-college"
-                value={urlCollege}
-                placeholder="全部学院"
-                searchable
-                ariaLabel="按学院筛选"
-                options={[
-                  { value: '', label: '全部学院' },
-                  ...(discover?.colleges ?? []).map((c) => ({
-                    value: c.name,
-                    label: c.name,
-                    meta: c.teacherCount,
-                  })),
-                ]}
-                onChange={(v) => applySearch({ college: v })}
-              />
-              <CustomSelect
-                className="filter-select filter-select-sort"
-                value={urlSort}
-                placeholder="综合相关"
-                highlightWhenSet={urlSort !== 'relevance'}
-                ariaLabel="排序方式"
-                options={[
-                  { value: 'relevance', label: '综合相关' },
-                  { value: 'score_desc', label: '评分最高' },
-                  { value: 'comments_desc', label: '评论最多' },
-                  { value: 'ratings_desc', label: '人数最多' },
-                  { value: 'score_asc', label: '评分最低' },
-                ]}
-                onChange={(v) => applySearch({ sort: v })}
-              />
-              <button
-                type="button"
-                className={`chip ${urlMinScore >= 8 ? 'active' : ''}`}
-                onClick={() => applySearch({ minScore: urlMinScore >= 8 ? 0 : 8 })}
-              >
-                高分 8+
-              </button>
-              <button type="button" className="chip" onClick={() => setSearchParams({})}>
-                重置
-              </button>
             </div>
-          </div>
 
-          {searchList ? (
-            searchList.teachers.length > 0 ? (
-              <div
-                className={`card-grid${searchFetching && searchIsPlaceholder ? ' is-refreshing' : ''}`}
-                aria-busy={searchFetching && searchIsPlaceholder}
-              >
-                {searchList.teachers.map((t) => (
-                  <TeacherCard key={t.tid} teacher={t} />
-                ))}
+            {/* Related Courses Strip when query matches courses (e.g. "微积分", "毛概", "数据结构") */}
+            {relatedCourses.length > 0 && (
+              <div className="related-courses-strip" aria-label="相关课程绩点">
+                <span className="related-courses-label">
+                  <BookOpen size={12.5} /> 相关课程绩点
+                </span>
+                <div className="related-courses-list">
+                  {relatedCourses.map((c) => (
+                    <Link
+                      key={c.id}
+                      to={`/course/${encodeURIComponent(c.name)}`}
+                      className="related-course-pill"
+                    >
+                      <span className="related-course-name">
+                        <HighlightText text={c.name} query={urlQ} />
+                      </span>
+                      {c.avgGpa != null && (
+                        <span
+                          className="related-course-gpa tabular"
+                          style={{ color: gpaColor(c.avgGpa, dark) }}
+                        >
+                          {c.avgGpa.toFixed(2)}
+                        </span>
+                      )}
+                      <span className="related-course-cnt tabular">{c.teacherCount} 师</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {searchPages ? (
+              teachers.length > 0 ? (
+                <>
+                  <div
+                    className={`card-grid${searchFetching && searchIsPlaceholder ? ' is-refreshing' : ''}`}
+                    aria-busy={searchFetching && searchIsPlaceholder}
+                  >
+                    {teachers.map((t) => (
+                      <TeacherCard key={t.tid} teacher={t} />
+                    ))}
+                  </div>
+                  {hasNextPage && (
+                    <div className="load-more-wrap">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={isFetchingNextPage}
+                        onClick={() => void fetchNextPage()}
+                      >
+                        {isFetchingNextPage
+                          ? '正在加载…'
+                          : `加载更多（已显示 ${teachers.length} / ${totalTeachers}）`}
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div
+                  className={`panel${searchFetching && searchIsPlaceholder ? ' is-refreshing' : ''}`}
+                  style={{ textAlign: 'center', padding: '40px 20px' }}
+                >
+                  <p style={{ fontSize: 15.5, fontWeight: 600, margin: '0 0 6px' }}>没有找到匹配的老师</p>
+                  <p style={{ fontSize: 13, color: 'var(--ink-muted)', margin: '0 0 16px' }}>
+                    试试姓名拼音简拼、同音字、学院简称或直接收录这位老师
+                  </p>
+                  <button type="button" className="btn btn-accent btn-sm" onClick={() => onOpenAdd('teacher')}>
+                    <Plus size={14} /> 收录这位新老师
+                  </button>
+                </div>
+              )
+            ) : searchIsError ? (
+              <div className="panel">
+                <ErrorState error={searchError} onRetry={() => void refetchSearch()} retrying={searchFetching} />
               </div>
             ) : (
-              <div
-                className={`panel${searchFetching && searchIsPlaceholder ? ' is-refreshing' : ''}`}
-                style={{ textAlign: 'center', padding: '40px 20px' }}
-              >
-                <p style={{ fontSize: 15.5, fontWeight: 600, margin: '0 0 14px' }}>没有找到匹配的老师</p>
-                <button type="button" className="btn btn-accent" onClick={() => onOpenAdd('teacher')}>
-                  <Plus size={15} /> 收录这位新老师
-                </button>
-              </div>
-            )
-          ) : searchIsError ? (
-            <div className="panel">
-              <ErrorState error={searchError} onRetry={() => void refetchSearch()} retrying={searchFetching} />
-            </div>
-          ) : (
-            <CardGridSkeleton />
-          )}
-        </section>
+              <CardGridSkeleton />
+            )}
+          </section>
         ) : (
           /* Clean Single-Zone Aligned Discovery Grid */
           <section id="discover" className="discover-section">

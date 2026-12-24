@@ -135,6 +135,15 @@ export interface CourseDetailResult {
   rows: CourseTeacherRow[];
 }
 
+export interface TeacherListResult {
+  teachers: TeacherHit[];
+  courses?: CourseHit[];
+  total: number;
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
 export interface CourseListResult {
   query: string;
   courses: CourseHit[];

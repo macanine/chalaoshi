@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 
 export interface SelectOption {
   value: string;
@@ -258,7 +258,12 @@ export default function CustomSelect({
       return;
     }
     let focusTimer: number | undefined;
-    if (showSearch) {
+    // Only auto-focus the search input on non-touch desktop screens; on mobile, popping up the
+    // virtual keyboard immediately obscures the scrollable bottom sheet options.
+    const isCoarseMobile =
+      document.documentElement.clientWidth <= 720 ||
+      window.matchMedia('(pointer: coarse)').matches;
+    if (showSearch && !isCoarseMobile) {
       focusTimer = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 20);
     }
     function onDocClick(e: MouseEvent) {
@@ -357,6 +362,22 @@ export default function CustomSelect({
                   }
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 >
+                  {coords.isMobile && (
+                    <div className="cselect-sheet-head">
+                      <span className="cselect-sheet-grab" aria-hidden="true" />
+                      <div className="cselect-sheet-title-row">
+                        <span className="cselect-sheet-title">{ariaLabel || placeholder}</span>
+                        <button
+                          type="button"
+                          className="cselect-sheet-close"
+                          aria-label="关闭"
+                          onClick={() => closeMenu(false)}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {showSearch && (
                     <div className="cselect-search">
                       <Search size={13} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />

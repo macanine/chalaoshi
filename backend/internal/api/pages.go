@@ -98,12 +98,12 @@ type pageLink struct {
 }
 
 // bootDiscoverPayload is seeded straight into the SPA's ['discover'] query, so every list the SPA
-// maps over is always present (never omitted/null when empty). colleges is only sent on request.
+// maps over (including colleges for the directory tab & filter dropdown) is always present.
 type bootDiscoverPayload struct {
 	TopRated      []store.TeacherHit  `json:"topRated"`
 	MostCommented []store.TeacherHit  `json:"mostCommented"`
 	HotCourses    []store.CourseHit   `json:"hotCourses"`
-	Colleges      []store.CollegeStat `json:"colleges,omitempty"`
+	Colleges      []store.CollegeStat `json:"colleges"`
 	Stats         store.SiteStats     `json:"stats"`
 }
 
@@ -117,7 +117,7 @@ type clientBoot struct {
 	ServedAt   int64                  `json:"servedAt"`
 }
 
-func (s *Server) bootDiscover(ctx context.Context, includeColleges bool) *bootDiscoverPayload {
+func (s *Server) bootDiscover(ctx context.Context) *bootDiscoverPayload {
 	res, err := cache.GetOrLoad(ctx, s.cache, "discover", 30*time.Second, 3*time.Minute, func(ctx context.Context) (store.DiscoverResult, error) {
 		v, err := s.db.GetDiscover(ctx)
 		if err != nil {
@@ -129,16 +129,13 @@ func (s *Server) bootDiscover(ctx context.Context, includeColleges bool) *bootDi
 		return nil
 	}
 	res.Normalize()
-	payload := &bootDiscoverPayload{
+	return &bootDiscoverPayload{
 		TopRated:      res.TopRated,
 		MostCommented: res.MostCommented,
 		HotCourses:    res.HotCourses,
+		Colleges:      res.Colleges,
 		Stats:         res.Stats,
 	}
-	if includeColleges {
-		payload.Colleges = res.Colleges
-	}
-	return payload
 }
 
 func (s *Server) bootRecent(ctx context.Context) *store.RecentQueries {
@@ -216,6 +213,11 @@ func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDet
 }
 
 func (s *Server) bootCourseList(ctx context.Context) *store.CourseList {
+	if s.search != nil && s.search.Ready() {
+		if courses, ok := s.search.SearchCourses("", 36); ok {
+			return (&store.CourseList{Query: "", Courses: courses}).Normalize()
+		}
+	}
 	key := "page:courses:list:36"
 	list, err := cache.GetOrLoad(ctx, s.cache, key, 30*time.Second, 0, func(ctx context.Context) (store.CourseList, error) {
 		courses, err := s.db.SearchCourses(ctx, "", 36)
@@ -257,8 +259,7 @@ func (s *Server) bootForRequest(ctx context.Context, r *http.Request, status int
 	}
 	switch {
 	case r.URL.Path == "/":
-		includeColleges := strings.TrimSpace(r.URL.Query().Get("college")) != ""
-		run(func() { boot.Discover = s.bootDiscover(ctx, includeColleges) })
+		run(func() { boot.Discover = s.bootDiscover(ctx) })
 		run(func() { boot.Recent = s.bootRecent(ctx) })
 	case r.URL.Path == "/course":
 		run(func() { boot.Recent = s.bootRecent(ctx) })

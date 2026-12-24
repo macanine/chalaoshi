@@ -22,21 +22,99 @@ var pinyinArgs = func() pinyin.Args {
 	return a
 }()
 
-// NamePinyin returns full concatenated lowercase pinyin and initials for Chinese names.
-// Example: "陈建海" -> ("chenjianhai", "cjh")
+// SurnamePinyin overrides default go-pinyin readings for common Chinese polyphone surnames.
+var SurnamePinyin = map[rune]string{
+	'曾': "zeng",
+	'单': "shan",
+	'仇': "qiu",
+	'解': "xie",
+	'区': "ou",
+	'查': "zha",
+	'乐': "yue",
+	'盖': "ge",
+	'朴': "piao",
+	'缪': "miao",
+	'种': "chong",
+	'柏': "bo",
+	'折': "she",
+	'翟': "di",
+	'覃': "qin",
+	'繁': "po",
+	'任': "ren",
+	'沈': "shen",
+	'华': "hua",
+	'宁': "ning",
+	'纪': "ji",
+	'曲': "qu",
+	'盛': "sheng",
+	'应': "ying",
+	'俞': "yu",
+	'於': "yu",
+	'褚': "chu",
+	'佘': "she",
+	'谌': "chen",
+	'秘': "bi",
+	'洗': "xian",
+	'冼': "xian",
+	'员': "yun",
+	'祭': "zhai",
+	'黑': "he",
+	'乜': "nie",
+	'阚': "kan",
+	'薄': "bo",
+	'藏': "zang",
+	'重': "chong",
+	'宿': "su",
+	'尉': "yu",
+	'万': "wan",
+	'长': "zhang",
+	'朝': "chao",
+	'过': "guo",
+	'都': "du",
+	'贾': "jia",
+	'费': "fei",
+	'葛': "ge",
+	'陆': "lu",
+}
+
+// NamePinyin returns full concatenated lowercase pinyin and initials for Chinese/English names.
+// Examples:
+//   - "陈建海" -> ("chenjianhai", "cjh")
+//   - "曾超"   -> ("zengchao", "zc")
+//   - "Mario Circelli" -> ("mariocircelli", "mc")
 func NamePinyin(name string) (full string, initials string) {
 	var f, ini strings.Builder
+	seenHan := false
+	inLatinWord := false
 	for _, r := range name {
 		if unicode.Is(unicode.Han, r) {
-			py := pinyin.SinglePinyin(r, pinyinArgs)
-			if len(py) > 0 && py[0] != "" {
-				f.WriteString(py[0])
-				ini.WriteByte(py[0][0])
+			inLatinWord = false
+			var syl string
+			if !seenHan {
+				if ov, ok := SurnamePinyin[r]; ok {
+					syl = ov
+				}
+			}
+			if syl == "" {
+				py := pinyin.SinglePinyin(r, pinyinArgs)
+				if len(py) > 0 && py[0] != "" {
+					syl = py[0]
+				}
+			}
+			seenHan = true
+			if syl != "" {
+				f.WriteString(syl)
+				ini.WriteByte(syl[0])
 			}
 		} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			lr := unicode.ToLower(r)
 			f.WriteRune(lr)
-			ini.WriteRune(lr)
+			if !inLatinWord {
+				ini.WriteRune(lr)
+				inLatinWord = true
+			}
+		} else {
+			inLatinWord = false
 		}
 	}
 	return f.String(), ini.String()

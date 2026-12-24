@@ -65,3 +65,17 @@ export function gpaColor(g: string | number | null | undefined, dark: boolean): 
   const t = gpaT(n);
   return t === null ? undefined : scaleColor(t, dark);
 }
+
+/** Splits GPA strings like "4.10 ± 0.50" or "4.10±0.50" into main mean and ±std parts. */
+export function splitGpaDisplay(raw: string | null | undefined): { main: string; std: string } {
+  const text = (raw ?? '').trim();
+  if (!text) return { main: '—', std: '' };
+  const pmIdx = text.indexOf('±');
+  if (pmIdx !== -1) {
+    const main = text.slice(0, pmIdx).trim() || '—';
+    const stdVal = text.slice(pmIdx + 1).trim();
+    return { main, std: stdVal ? `±${stdVal}` : '' };
+  }
+  const parts = text.split(/\s+/);
+  return { main: parts[0] || '—', std: parts.slice(1).join(' ') };
+}

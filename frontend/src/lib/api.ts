@@ -12,6 +12,7 @@ import type {
   TeacherBreakdown,
   TeacherDetail,
   TeacherHit,
+  TeacherListResult,
 } from './types';
 import { clearChannelTicket, sealEnvelope } from './secureChannel';
 import { ApiError } from './errors';
@@ -269,12 +270,25 @@ export const api = {
   listTeachers: async (
     params: { q?: string; college?: string; sort?: string; minScore?: number; limit?: number; offset?: number },
     opts?: ReadOptions
-  ) => {
-    const res = await request<{ teachers: TeacherHit[]; limit: number; offset: number }>(
+  ): Promise<TeacherListResult> => {
+    const res = await request<TeacherListResult>(
       `/api/v2/teachers?${qs(params)}`,
       { signal: opts?.signal }
     );
-    return { ...res, teachers: normalizeTeacherHits(res.teachers) };
+    const teachers = normalizeTeacherHits(res.teachers);
+    const limit = res.limit ?? params.limit ?? 24;
+    const offset = res.offset ?? params.offset ?? 0;
+    const total = typeof res.total === 'number' ? res.total : offset + teachers.length;
+    const hasMore = typeof res.hasMore === 'boolean' ? res.hasMore : offset + teachers.length < total;
+    return {
+      ...res,
+      teachers,
+      courses: arr(res.courses),
+      total,
+      hasMore,
+      limit,
+      offset,
+    };
   },
 
   getTeacher: async (tid: string, opts?: ReadOptions) =>
@@ -354,7 +368,7 @@ export const api = {
     }
   ) => dispatchSecure<{ queued: boolean; submissionId: number; message: string }>('t.prof', { tid, ...payload }),
 
-  rateTeacher: async (tid: string, payload: { score?: number; rollCall?: number; turnstileToken?: string }) =>
+  rateTeacher: async (tid: string, payload: { score?: number; rollCall?: -1 | 0 | 1; turnstileToken?: string }) =>
     normalizeTeacher(await dispatchSecure<TeacherDetail>('t.rate', { tid, ...payload })),
 
   createCourse: (payload: {

@@ -66,7 +66,21 @@ export function applyBootData(qc: QueryClient, boot: BootPayload | null) {
     seed(() => qc.setQueryData(['courses-list', ''], normalizeCourseList(boot.courseList!), shared));
   }
   if (boot.course?.course) {
-    seed(() => qc.setQueryData(['course', boot.course!.course], normalizeCourseDetail(boot.course!), shared));
+    seed(() => {
+      const normalized = normalizeCourseDetail(boot.course!);
+      qc.setQueryData(['course', normalized.course], normalized, shared);
+      // Also seed under the raw URL path segment when a user opens an unnormalized course URL (e.g. halfwidth parens).
+      if (typeof location !== 'undefined' && location.pathname.startsWith('/course/')) {
+        try {
+          const urlCourse = decodeURIComponent(location.pathname.slice('/course/'.length)).trim();
+          if (urlCourse && urlCourse !== normalized.course) {
+            qc.setQueryData(['course', urlCourse], normalized, shared);
+          }
+        } catch {
+          // ignore malformed percent-encoding
+        }
+      }
+    });
   }
   if (boot.teacher?.tid) {
     seed(() => {

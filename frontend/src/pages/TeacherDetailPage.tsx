@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError, isNotFound } from '../lib/api';
 import { prefetchTeacherPage } from '../lib/boot';
-import { gpaColor, gpaNum, scaleColor, scoreColor } from '../lib/colorScale';
+import { gpaColor, gpaNum, scaleColor, scoreColor, splitGpaDisplay } from '../lib/colorScale';
 import { useTheme } from '../lib/theme';
 import type { CommentItem, CommentPage, CommentSort, TeacherDetail } from '../lib/types';
 import TurnstileBox from '../components/TurnstileBox';
@@ -74,13 +74,29 @@ function commentsQueryOptions(tid: string, f: CommentFilters) {
 
 type CommentsKey = ReturnType<typeof commentsQueryOptions>['queryKey'];
 
-/** Local input state + 300ms debounce + IME guard; chip clicks / clears push through `value` immediately. */
+/** Compact page number sequence with ellipsis, e.g. [1, '…', 4, 5, 6, '…', 12]. */
+function buildPageNumbers(current: number, total: number): Array<number | '…'> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages = new Set<number>([1, total, current]);
+  if (current > 1) pages.add(current - 1);
+  if (current < total) pages.add(current + 1);
+  if (current <= 2) pages.add(3);
+  if (current >= total - 1) pages.add(total - 2);
+  const sorted = Array.from(pages).sort((a, b) => a - b);
+  const out: Array<number | '…'> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) out.push('…');
+    out.push(sorted[i]);
+  }
+  return out;
+}
+
+/** Local input state + 260ms debounce + IME guard; chip clicks / clears push through `value` immediately. */
 function CommentKeywordSearch({ value, onCommit }: { value: string; onCommit: (next: string) => void }) {
   const [input, setInput] = useState(value);
   const [composing, setComposing] = useState(false);
   const committed = useRef(value);
 
-  // External changes (keyword chips, clear) replace the typed text immediately.
   useEffect(() => {
     if (value !== committed.current) {
       committed.current = value;
@@ -95,7 +111,7 @@ function CommentKeywordSearch({ value, onCommit }: { value: string; onCommit: (n
     const timer = window.setTimeout(() => {
       committed.current = next;
       onCommit(next);
-    }, 300);
+    }, 260);
     return () => window.clearTimeout(timer);
   }, [input, composing, onCommit]);
 
@@ -107,8 +123,10 @@ function CommentKeywordSearch({ value, onCommit }: { value: string; onCommit: (n
 
   return (
     <div className="comment-search">
-      <Search size={13.5} style={{ color: 'var(--ink-muted)' }} />
+      <Search size={13.5} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
       <input
+        type="search"
+        enterKeyHint="search"
         value={input}
         onChange={(e) => setInput(e.target.value)}
         onCompositionStart={() => setComposing(true)}
@@ -156,9 +174,9 @@ const CommentCard = memo(function CommentCard({
   onReport: (id: number) => void;
 }) {
   return (
-    <article className="comment-card" style={{ padding: '14px 0' }}>
+    <article className="comment-card">
       {(c.source === 'local' || c.courseName || c.tags.length > 0) && (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+        <div className="comment-badges">
           {c.source === 'local' && (
             <span className="badge badge-warm">
               <Sparkles size={10} /> 本站新评
@@ -229,6 +247,7 @@ export default function TeacherDetailPage() {
   const qc = useQueryClient();
   const { dark } = useTheme();
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerFormRef = useRef<HTMLFormElement>(null);
   const [section, setSection] = useState<'courses' | 'rating' | 'profile'>('courses');
   const [showCourses, setShowCourses] = useState(false);
 
@@ -241,15 +260,16 @@ export default function TeacherDetailPage() {
   const [tagFilter, setTagFilter] = useState('');
   const panelRef = useRef<HTMLElement>(null);
 
-  // Inline composer state (zero-friction posting right above comments!)
+  // Inline composer state
   const [composerOpen, setComposerOpen] = useState(false);
   const [draftContent, setDraftContent] = useState('');
   const [draftCourse, setDraftCourse] = useState('');
   const [customCourseMode, setCustomCourseMode] = useState(false);
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [draftScore, setDraftScore] = useState<number | null>(null);
-  const [draftRollCall, setDraftRollCall] = useState<number>(0);
+  const [draftRollCall, setDraftRollCall] = useState<-1 | 0 | 1>(0);
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [commentTurnstileReset, setCommentTurnstileReset] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Modals & UI feedback
@@ -266,6 +286,7 @@ export default function TeacherDetailPage() {
   const [profResearch, setProfResearch] = useState('');
   const [profBio, setProfBio] = useState('');
   const [profTurnstile, setProfTurnstile] = useState('');
+  const [profTurnstileReset, setProfTurnstileReset] = useState(0);
   const [profError, setProfError] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -283,7 +304,7 @@ export default function TeacherDetailPage() {
     []
   );
 
-  // Escape closes the profile editor (ignored while composing / when a nested control already consumed it).
+  // Escape closes the profile editor
   useEffect(() => {
     if (!profileModalOpen) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -293,20 +314,17 @@ export default function TeacherDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [profileModalOpen]);
 
-  function focusComposer() {
-    composerRef.current?.focus({ preventScroll: true });
-  }
-
-  useEffect(() => {
-    if (!composerOpen) return;
-    const frame = requestAnimationFrame(() => {
-      const form = composerRef.current?.form;
-      if (!form) return;
-      const target = Math.max(0, window.scrollY + form.getBoundingClientRect().top - 64);
-      window.scrollTo({ top: target, behavior: 'instant' });
+  function openAndFocusComposer() {
+    setComposerOpen(true);
+    requestAnimationFrame(() => {
+      const form = composerFormRef.current;
+      if (form) {
+        const target = Math.max(0, window.scrollY + form.getBoundingClientRect().top - STICKY_HEADER_OFFSET - 8);
+        window.scrollTo({ top: target, behavior: 'smooth' });
+      }
+      composerRef.current?.focus({ preventScroll: true });
     });
-    return () => cancelAnimationFrame(frame);
-  }, [composerOpen]);
+  }
 
   const {
     data: teacher,
@@ -366,7 +384,6 @@ export default function TeacherDetailPage() {
   } = useQuery({
     ...commentsQueryOptions(tid, filters),
     enabled: Boolean(tid),
-    // Keep the shown comments while switching page / sort / filters, but never another teacher's.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === tid ? prev : undefined),
   });
   const commentsRefreshing = commentsFetching && commentsPlaceholder;
@@ -401,25 +418,44 @@ export default function TeacherDetailPage() {
     scrollPanelIntoView();
   }
 
-  function changePage(update: (p: number) => number) {
-    setPage(update);
+  function changePage(nextPage: number) {
+    setPage(nextPage);
     scrollPanelIntoView();
   }
 
-  // Chip clicks apply immediately; typed text is debounced inside <CommentKeywordSearch>.
   const applyKeyword = useCallback((next: string) => {
     setKeyword(next);
     setPage(1);
   }, []);
 
   const rateMutation = useMutation({
-    mutationFn: (payload: { score?: number; rollCall?: number }) => api.rateTeacher(tid, payload),
-    onSuccess: (updated: TeacherDetail) => {
+    mutationFn: (payload: { score?: number; rollCall?: -1 | 0 | 1 }) => api.rateTeacher(tid, payload),
+    onMutate: async (payload) => {
+      await qc.cancelQueries({ queryKey: ['teacher', tid] });
+      const prev = qc.getQueryData<TeacherDetail>(['teacher', tid]);
+      if (prev) {
+        const curVR = prev.viewerRating ?? { score: null, rollCall: 0 };
+        qc.setQueryData<TeacherDetail>(['teacher', tid], {
+          ...prev,
+          viewerRating: {
+            score: payload.score !== undefined ? payload.score : curVR.score,
+            rollCall: payload.rollCall !== undefined ? payload.rollCall : curVR.rollCall,
+          },
+        });
+      }
+      return { prev };
+    },
+    onSuccess: (updated: TeacherDetail, vars) => {
       qc.setQueryData(['teacher', tid], updated);
       void qc.invalidateQueries({ queryKey: ['discover'] });
-      showToast('已更新你的匿名评分', 'ok');
+      if (vars.rollCall === 0 && vars.score === undefined) {
+        showToast('已取消点名投票', 'ok');
+      } else {
+        showToast('已更新你的匿名评分', 'ok');
+      }
     },
-    onError: (err) => {
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(['teacher', tid], ctx.prev);
       if (err instanceof ApiError && err.code === 'zju_campus_ip_required') {
         void qc.invalidateQueries({ queryKey: ['config'] });
         showToast(err.message, 'warn');
@@ -443,9 +479,11 @@ export default function TeacherDetailPage() {
     onSuccess: (res) => {
       setProfileModalOpen(false);
       setProfError(null);
+      setProfTurnstileReset((n) => n + 1);
       showToast(res.message || '档案补充已提交审核，通过后更新', 'ok');
     },
     onError: (err) => {
+      setProfTurnstileReset((n) => n + 1);
       setProfError(err instanceof ApiError ? err.message : '保存失败');
     },
   });
@@ -472,17 +510,18 @@ export default function TeacherDetailPage() {
       setDraftRollCall(0);
       setComposerOpen(false);
       setFormError(null);
+      setCommentTurnstileReset((n) => n + 1);
       setSort('time');
       setPage(1);
       showToast('匿名评价已发布');
     },
     onError: (err) => {
+      setCommentTurnstileReset((n) => n + 1);
       setFormError(err instanceof ApiError ? err.message : '发布失败，请稍后重试');
     },
   });
 
   const voteMutation = useMutation({
-    // The key is captured when the vote is cast, so a late response never lands on whatever page is showing by then.
     mutationFn: ({ id, vote }: { id: number; vote: -1 | 0 | 1; key: CommentsKey }) => api.voteComment(id, vote),
     onMutate: async ({ id, vote, key }) => {
       await qc.cancelQueries({ queryKey: key });
@@ -500,7 +539,6 @@ export default function TeacherDetailPage() {
     onError: (err, { id, key }, ctx) => {
       const prev = ctx?.prevItem;
       if (prev) {
-        // Roll back only this comment so concurrent votes on other comments survive.
         qc.setQueryData<CommentPage>(key, (cur) =>
           cur && {
             ...cur,
@@ -552,6 +590,11 @@ export default function TeacherDetailPage() {
     [qc, showToast]
   );
 
+  const uniqueCourseNames = useMemo(
+    () => Array.from(new Set((teacher?.courses ?? []).map((c) => c.name).filter(Boolean))),
+    [teacher?.courses]
+  );
+
   function openProfileEditor(t: TeacherDetail) {
     setProfTitle(t.title || '');
     setProfDept(t.department || '');
@@ -567,7 +610,6 @@ export default function TeacherDetailPage() {
 
   if (!teacher) {
     if (error && !isNotFound(error)) {
-      // Network / timeout / 5xx / 429: never claim the teacher does not exist.
       return (
         <div className="container container-narrow">
           <div className="panel" style={{ textAlign: 'center' }}>
@@ -599,6 +641,10 @@ export default function TeacherDetailPage() {
   const heroColor = scoreColor(teacher.score, dark);
   const maxDist = Math.max(1, ...teacher.scoreDistribution.map((b) => b.count));
   const hasLocalDist = teacher.scoreDistribution.some((b) => b.count > 0);
+  const hasProfile = Boolean(
+    teacher.department || teacher.title || teacher.email || teacher.office || teacher.researchAreas || teacher.bio
+  );
+  const effectiveSection = !hasProfile && section === 'profile' ? 'courses' : section;
 
   const gpaVals = teacher.courses.map((c) => gpaNum(c.gpa)).filter((n) => n >= 0);
   const minG = gpaVals.length ? Math.min(...gpaVals) : 0;
@@ -608,11 +654,23 @@ export default function TeacherDetailPage() {
   const totalComments = commentsData?.total ?? teacher.commentCount;
   const filtered = sourceFilter !== 'all' || Boolean(keyword || courseFilter || tagFilter);
   const totalPages = Math.max(1, Math.ceil(totalComments / PAGE_SIZE));
+  const pageNumbers = buildPageNumbers(page, totalPages);
+  const showLocalChip = teacher.breakdown.localCommentCount > 0 || sourceFilter === 'local';
+  const showCourseSelect = uniqueCourseNames.length > 1 || Boolean(courseFilter);
+  const currentRollCall = teacher.viewerRating?.rollCall ?? 0;
 
   function toggleTag(tag: string) {
     setDraftTags((prev) =>
       prev.includes(tag) ? prev.filter((x) => x !== tag) : prev.length < 5 ? [...prev, tag] : prev
     );
+  }
+
+  function clearAllCommentFilters() {
+    setSourceFilter('all');
+    setKeyword('');
+    setCourseFilter('');
+    setTagFilter('');
+    setPage(1);
   }
 
   return (
@@ -627,7 +685,16 @@ export default function TeacherDetailPage() {
         </button>
 
         <div className="teacher-action-links">
-          <button type="button" className="btn btn-primary btn-sm" onClick={focusComposer}>
+          {!hasProfile && (
+            <button
+              type="button"
+              className="teacher-text-action teacher-mobile-profile-btn"
+              onClick={() => openProfileEditor(teacher)}
+            >
+              <Pencil size={12.5} /> 补充档案
+            </button>
+          )}
+          <button type="button" className="btn btn-primary btn-sm" onClick={openAndFocusComposer}>
             <MessageSquarePlus size={14} /> 写评价
           </button>
         </div>
@@ -655,15 +722,13 @@ export default function TeacherDetailPage() {
       <div className="detail-grid">
         {/* LEFT STICKY SIDEBAR — Unified Single Architectural Surface */}
         <aside className="detail-sidebar">
-          <div className="panel sidebar-unified" data-section={section}>
+          <div className="panel sidebar-unified" data-section={effectiveSection}>
             {/* Section 1: Identity, Hero Score, Aligned Stats & Profile */}
             <section className="sidebar-section teacher-overview">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <h1>
-                      {teacher.name}
-                    </h1>
+                    <h1>{teacher.name}</h1>
                     {teacher.title && <span className="badge badge-neutral">{teacher.title}</span>}
                     {teacher.source === 'local' && (
                       <span className="badge badge-warm">
@@ -676,10 +741,7 @@ export default function TeacherDetailPage() {
                   </p>
                 </div>
                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                  <div
-                    className="score-hero-num"
-                    style={{ color: heroColor || 'var(--ink-muted)' }}
-                  >
+                  <div className="score-hero-num" style={{ color: heroColor || 'var(--ink-muted)' }}>
                     {teacher.score}
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>综合评分</div>
@@ -701,16 +763,31 @@ export default function TeacherDetailPage() {
                 </div>
               </div>
 
-              <div className="teacher-sections" role="group" aria-label="教师详情">
-                {([
-                  ['courses', `课程绩点 ${teacher.courses.length}`],
-                  ['rating', '打分与点名'],
-                  ['profile', '教师档案'],
-                ] as const).map(([value, label]) => (
-                  <button key={value} type="button" aria-pressed={section === value} onClick={() => setSection(value)}>
-                    {label}
+              {/* Mobile Section Tabs: 2 clean tabs by default; 3rd Profile tab only when profile info exists */}
+              <div className="teacher-sections" role="group" aria-label="教师详情切换">
+                <button
+                  type="button"
+                  aria-pressed={effectiveSection === 'courses'}
+                  onClick={() => setSection('courses')}
+                >
+                  课程绩点 {teacher.courses.length}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={effectiveSection === 'rating'}
+                  onClick={() => setSection('rating')}
+                >
+                  打分与点名
+                </button>
+                {hasProfile && (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveSection === 'profile'}
+                    onClick={() => setSection('profile')}
+                  >
+                    教师档案
                   </button>
-                ))}
+                )}
               </div>
 
               <div className="profile-meta-list">
@@ -718,19 +795,8 @@ export default function TeacherDetailPage() {
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-muted)' }}>教师档案</span>
                   <button
                     type="button"
+                    className="inline-accent-link"
                     onClick={() => openProfileEditor(teacher)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      border: 'none',
-                      background: 'none',
-                      color: 'var(--accent)',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      padding: 0,
-                    }}
                   >
                     <Pencil size={11} /> 补充档案
                   </button>
@@ -823,7 +889,7 @@ export default function TeacherDetailPage() {
                   }
                   return (
                     <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                      {campusBlocked ? '需首次校园网认证' : '轻点 1–10 分'}
+                      {campusBlocked ? '需首次校园网认证' : '轻点或滑动 1–10 分'}
                     </span>
                   );
                 })()}
@@ -843,9 +909,10 @@ export default function TeacherDetailPage() {
               <div className="rollcall-seg" role="group" aria-label="点名倾向投票">
                 <button
                   type="button"
-                  className={`rollcall-seg-btn ${teacher.viewerRating?.rollCall === 1 ? 'active-yes' : ''}`}
+                  className={`rollcall-seg-btn ${currentRollCall === 1 ? 'active-yes' : ''}`}
+                  aria-pressed={currentRollCall === 1}
                   disabled={rateMutation.isPending}
-                  onClick={() => rateMutation.mutate({ rollCall: 1 })}
+                  onClick={() => rateMutation.mutate({ rollCall: currentRollCall === 1 ? 0 : 1 })}
                 >
                   <span className="rollcall-dot yes" aria-hidden="true" />
                   <span>会点名</span>
@@ -855,9 +922,10 @@ export default function TeacherDetailPage() {
                 </button>
                 <button
                   type="button"
-                  className={`rollcall-seg-btn ${teacher.viewerRating?.rollCall === -1 ? 'active-no' : ''}`}
+                  className={`rollcall-seg-btn ${currentRollCall === -1 ? 'active-no' : ''}`}
+                  aria-pressed={currentRollCall === -1}
                   disabled={rateMutation.isPending}
-                  onClick={() => rateMutation.mutate({ rollCall: -1 })}
+                  onClick={() => rateMutation.mutate({ rollCall: currentRollCall === -1 ? 0 : -1 })}
                 >
                   <span className="rollcall-dot no" aria-hidden="true" />
                   <span>不点名</span>
@@ -895,79 +963,83 @@ export default function TeacherDetailPage() {
 
             {/* Section 3: Courses & GPA Hairline List */}
             <section className="sidebar-section teacher-courses">
-              <div className="section-header">
+              <div className="section-header teacher-courses-head">
                 <h2 className="section-title" style={{ fontSize: 13.5 }}>
                   所授课程与绩点
                   <span className="tabular" style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-muted)' }}>
                     {teacher.courses.length}
                   </span>
                 </h2>
-                {teacher.courses.length > 2 && (
-                  <button
-                    type="button"
-                    className="course-expansion"
-                    aria-expanded={showCourses}
-                    onClick={() => setShowCourses(!showCourses)}
-                  >
-                    {showCourses ? '收起' : `查看全部 ${teacher.courses.length} 门`}
-                    <ChevronDown size={12} />
-                  </button>
-                )}
                 <button
                   type="button"
+                  className="inline-accent-link teacher-courses-add-desktop"
                   onClick={() => setAddCourseOpen(true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    border: 'none',
-                    background: 'none',
-                    color: 'var(--accent)',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
                 >
                   <BookPlus size={12.5} /> 报绩点
                 </button>
               </div>
 
               {teacher.courses.length === 0 ? (
-                <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)', lineHeight: 1.5 }}>
-                  暂无课程绩点，可点击「报绩点」补充。
-                </p>
-              ) : (
-                <div className="sidebar-course-list" data-expanded={showCourses}>
-                  {teacher.courses.map((c) => {
-                    const gVal = gpaNum(c.gpa);
-                    const col =
-                      rangeG > 0 && gVal >= 0
-                        ? scaleColor((gVal - minG) / rangeG, dark)
-                        : gpaColor(c.gpa, dark);
-                    const parts = (c.gpa || '').trim().split(/\s+/);
-                    const gMain = parts[0] || 'N/A';
-                    const gStd = parts.slice(1).join(' ');
-                    return (
-                      <Link
-                        key={c.name}
-                        to={`/course/${encodeURIComponent(c.name)}`}
-                        className="sidebar-course-row"
-                      >
-                        <div className="sidebar-course-left">
-                          <span className="sidebar-course-name">{c.name}</span>
-                          {c.count && <span className="sidebar-course-count tabular">{c.count} 人</span>}
-                        </div>
-                        <div className="sidebar-course-right">
-                          <span className="sidebar-course-gpa tabular" style={{ color: col }}>
-                            {gMain}
-                          </span>
-                          {gStd && <span className="sidebar-course-std tabular">{gStd}</span>}
-                        </div>
-                      </Link>
-                    );
-                  })}
+                <div className="teacher-courses-empty">
+                  <span>暂无课程绩点</span>
+                  <button type="button" className="inline-accent-link" onClick={() => setAddCourseOpen(true)}>
+                    <BookPlus size={12.5} /> 报绩点
+                  </button>
                 </div>
+              ) : (
+                <>
+                  <div className="sidebar-course-list" data-expanded={showCourses}>
+                    {teacher.courses.map((c, idx) => {
+                      const gVal = gpaNum(c.gpa);
+                      const col =
+                        rangeG > 0 && gVal >= 0
+                          ? scaleColor((gVal - minG) / rangeG, dark)
+                          : gpaColor(c.gpa, dark);
+                      const { main: gMain, std: gStd } = splitGpaDisplay(c.gpa);
+                      return (
+                        <Link
+                          key={`${c.name}-${idx}`}
+                          to={`/course/${encodeURIComponent(c.name)}`}
+                          className="sidebar-course-row"
+                        >
+                          <div className="sidebar-course-left">
+                            <span className="sidebar-course-name">{c.name}</span>
+                            {c.count && <span className="sidebar-course-count tabular">{c.count} 人</span>}
+                          </div>
+                          <div className="sidebar-course-right">
+                            <span className="sidebar-course-gpa tabular" style={{ color: col }}>
+                              {gMain}
+                            </span>
+                            {gStd && <span className="sidebar-course-std tabular">{gStd}</span>}
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+
+                  <div className="teacher-courses-mobile-foot">
+                    {teacher.courses.length > 3 ? (
+                      <button
+                        type="button"
+                        className="course-expansion"
+                        aria-expanded={showCourses}
+                        onClick={() => setShowCourses((v) => !v)}
+                      >
+                        {showCourses ? '收起课程' : `展开全部 ${teacher.courses.length} 门`}
+                        <ChevronDown size={12} />
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      className="inline-accent-link"
+                      onClick={() => setAddCourseOpen(true)}
+                    >
+                      <BookPlus size={12.5} /> 报绩点
+                    </button>
+                  </div>
+                </>
               )}
             </section>
           </div>
@@ -975,14 +1047,13 @@ export default function TeacherDetailPage() {
 
         {/* RIGHT MAIN COLUMN — Reviews flush with top of sidebar */}
         <div className="detail-main">
-
-          {/* Comments Section with Inline Zero-Friction Composer */}
           <section className="panel" ref={panelRef}>
             <div className="section-header">
               <h2 className="section-title">
                 同学评价
                 <span className="badge badge-neutral tabular">
-                  {filtered ? '匹配 ' : totalComments !== teacher.commentCount ? '可见 ' : ''}{totalComments}
+                  {filtered ? '匹配 ' : totalComments !== teacher.commentCount ? '可见 ' : ''}
+                  {totalComments}
                 </span>
               </h2>
 
@@ -1006,8 +1077,9 @@ export default function TeacherDetailPage() {
               </div>
             </div>
 
-            {/* Inline Expanding Comment Composer (Linear / Claude feel) */}
+            {/* Inline Expanding Comment Composer */}
             <form
+              ref={composerFormRef}
               className={`composer-box ${composerOpen ? 'expanded' : ''}`}
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1037,7 +1109,7 @@ export default function TeacherDetailPage() {
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: 'auto' }}
                     exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.18 }}
+                    transition={{ duration: 0.16 }}
                     style={{ overflow: 'hidden' }}
                   >
                     <div className="composer-options">
@@ -1048,7 +1120,7 @@ export default function TeacherDetailPage() {
                           value={customCourseMode ? 'custom' : draftCourse ? 'course:' + draftCourse : ''}
                           options={[
                             { value: '', label: '不指定课程' },
-                            ...teacher.courses.map((course) => ({ value: 'course:' + course.name, label: course.name })),
+                            ...uniqueCourseNames.map((name) => ({ value: 'course:' + name, label: name })),
                             { value: 'custom', label: '其他课程' },
                           ]}
                           onChange={(value) => {
@@ -1082,12 +1154,7 @@ export default function TeacherDetailPage() {
 
                       <div className="composer-score-row">
                         <span className="composer-label">教师评分</span>
-                        <ScorePicker
-                          size="sm"
-                          allowClear
-                          value={draftScore}
-                          onChange={setDraftScore}
-                        />
+                        <ScorePicker size="sm" allowClear value={draftScore} onChange={setDraftScore} />
                         {draftScore !== null && (
                           <span
                             className="tabular"
@@ -1103,11 +1170,29 @@ export default function TeacherDetailPage() {
                         )}
                       </div>
 
-                      <TurnstileBox onToken={setTurnstileToken} />
+                      <div className="composer-rollcall-row">
+                        <span className="composer-label">点名情况</span>
+                        <div className="composer-rollcall-btns" role="group" aria-label="点名情况（可选）">
+                          <button
+                            type="button"
+                            aria-pressed={draftRollCall === 1}
+                            onClick={() => setDraftRollCall((v) => (v === 1 ? 0 : 1))}
+                          >
+                            会点名
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={draftRollCall === -1}
+                            onClick={() => setDraftRollCall((v) => (v === -1 ? 0 : -1))}
+                          >
+                            不点名
+                          </button>
+                        </div>
+                      </div>
 
-                      {formError && (
-                        <div style={{ color: 'var(--red)', fontSize: 13 }}>{formError}</div>
-                      )}
+                      <TurnstileBox onToken={setTurnstileToken} resetKey={commentTurnstileReset} />
+
+                      {formError && <div style={{ color: 'var(--red)', fontSize: 13 }}>{formError}</div>}
 
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                         <button
@@ -1134,19 +1219,21 @@ export default function TeacherDetailPage() {
               </AnimatePresence>
             </form>
 
-            {/* Smart Filter Bar */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+            {/* Decluttered Smart Filter Bar */}
+            <div className="comment-filter-stack">
               <div className="comment-chips-scroll">
-                <button
-                  type="button"
-                  className={`chip ${sourceFilter === 'local' ? 'active' : ''}`}
-                  onClick={() => {
-                    setSourceFilter((s) => (s === 'local' ? 'all' : 'local'));
-                    setPage(1);
-                  }}
-                >
-                  <Sparkles size={12} /> 本站新评
-                </button>
+                {showLocalChip && (
+                  <button
+                    type="button"
+                    className={`chip ${sourceFilter === 'local' ? 'active' : ''}`}
+                    onClick={() => {
+                      setSourceFilter((s) => (s === 'local' ? 'all' : 'local'));
+                      setPage(1);
+                    }}
+                  >
+                    <Sparkles size={12} /> 本站新评
+                  </button>
+                )}
                 {KEYWORD_FILTERS.map((kw) => (
                   <button
                     key={kw}
@@ -1175,20 +1262,26 @@ export default function TeacherDetailPage() {
               <div className="comment-filters">
                 <CommentKeywordSearch value={keyword} onCommit={applyKeyword} />
 
-                {teacher.courses.length > 0 && (
+                {showCourseSelect && (
                   <CustomSelect
                     value={courseFilter}
                     placeholder="全部课程"
                     ariaLabel="按课程筛选评论"
                     options={[
                       { value: '', label: '全部课程' },
-                      ...teacher.courses.map((c) => ({ value: c.name, label: c.name })),
+                      ...uniqueCourseNames.map((name) => ({ value: name, label: name })),
                     ]}
                     onChange={(v) => {
                       setCourseFilter(v);
                       setPage(1);
                     }}
                   />
+                )}
+
+                {filtered && (
+                  <button type="button" className="filter-reset-link" onClick={clearAllCommentFilters}>
+                    清除
+                  </button>
                 )}
               </div>
             </div>
@@ -1207,7 +1300,16 @@ export default function TeacherDetailPage() {
                 <div className={commentsRefreshing ? 'is-refreshing' : undefined} aria-busy={commentsRefreshing}>
                   {commentsData.comments.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '24px 12px', color: 'var(--ink-muted)', fontSize: 14 }}>
-                      {filtered ? '当前筛选下暂无评论。' : '暂无评价，欢迎写下第一条匿名评价。'}
+                      {filtered ? (
+                        <>
+                          当前筛选下暂无评论。{' '}
+                          <button type="button" className="inline-accent-link" onClick={clearAllCommentFilters}>
+                            查看全部
+                          </button>
+                        </>
+                      ) : (
+                        '暂无评价，欢迎写下第一条匿名评价。'
+                      )}
                     </div>
                   ) : (
                     commentsData.comments.map((c) => (
@@ -1235,33 +1337,41 @@ export default function TeacherDetailPage() {
             )}
 
             {totalPages > 1 && (
-              <nav
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  paddingTop: 14,
-                  marginTop: 4,
-                  borderTop: '1px solid var(--border)',
-                }}
-                aria-label="评论分页"
-              >
+              <nav className="pagination-bar" aria-label="评论分页">
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={page <= 1}
-                  onClick={() => changePage((p) => Math.max(1, p - 1))}
+                  onClick={() => changePage(Math.max(1, page - 1))}
                 >
                   上一页
                 </button>
-                <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                  第 {page} / {totalPages} 页
-                </span>
+
+                <div className="pagination-nums" role="group" aria-label="页码">
+                  {pageNumbers.map((item, idx) =>
+                    item === '…' ? (
+                      <span key={`e-${idx}`} className="pagination-ellipsis" aria-hidden="true">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        className={`pagination-num tabular ${item === page ? 'active' : ''}`}
+                        aria-current={item === page ? 'page' : undefined}
+                        onClick={() => changePage(item)}
+                      >
+                        {item}
+                      </button>
+                    )
+                  )}
+                </div>
+
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   disabled={page >= totalPages}
-                  onClick={() => changePage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => changePage(Math.min(totalPages, page + 1))}
                 >
                   下一页
                 </button>
@@ -1283,7 +1393,9 @@ export default function TeacherDetailPage() {
           >
             <motion.div
               className="modal-sheet"
-              role="dialog" aria-modal="true" aria-label="补充教师档案"
+              role="dialog"
+              aria-modal="true"
+              aria-label="补充教师档案"
               style={{ maxWidth: 540 }}
               initial={{ opacity: 0, y: 24, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1377,7 +1489,7 @@ export default function TeacherDetailPage() {
                   />
                 </div>
 
-                <TurnstileBox onToken={setProfTurnstile} />
+                <TurnstileBox onToken={setProfTurnstile} resetKey={profTurnstileReset} />
                 {profError && <p style={{ color: 'var(--red)', fontSize: 13.5, margin: '0 0 12px' }}>{profError}</p>}
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -1399,7 +1511,7 @@ export default function TeacherDetailPage() {
         open={addCourseOpen}
         initialTab="course"
         presetTeacher={{ tid: teacher.tid, name: teacher.name }}
-        presetCourses={teacher.courses.map((course) => course.name)}
+        presetCourses={uniqueCourseNames}
         onClose={() => setAddCourseOpen(false)}
       />
     </div>

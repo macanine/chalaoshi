@@ -100,10 +100,26 @@ export default function AdminPage() {
   // Filters
   const [subStatus, setSubStatus] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
   const [teacherQ, setTeacherQ] = useState('');
+  const [debouncedTeacherQ, setDebouncedTeacherQ] = useState('');
   const [teacherSource, setTeacherSource] = useState<'all' | 'local' | 'upstream'>('all');
   const [commentFilter, setCommentFilter] = useState<'reported' | 'local' | 'hidden' | 'all'>('reported');
   const [commentQ, setCommentQ] = useState('');
+  const [debouncedCommentQ, setDebouncedCommentQ] = useState('');
   const [courseQ, setCourseQ] = useState('');
+  const [debouncedCourseQ, setDebouncedCourseQ] = useState('');
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedTeacherQ(teacherQ.trim()), 240);
+    return () => window.clearTimeout(t);
+  }, [teacherQ]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedCommentQ(commentQ.trim()), 240);
+    return () => window.clearTimeout(t);
+  }, [commentQ]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedCourseQ(courseQ.trim()), 240);
+    return () => window.clearTimeout(t);
+  }, [courseQ]);
 
   // Teacher Create / Edit Modal
   const [editingTeacher, setEditingTeacher] = useState<AdminTeacherRow | 'new' | null>(null);
@@ -179,21 +195,30 @@ export default function AdminPage() {
     enabled: authed === true && tab === 'submissions',
   });
 
+  useEffect(() => {
+    if (editingTeacher === null) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setEditingTeacher(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingTeacher]);
+
   const teachersQuery = useQuery({
-    queryKey: ['ops', 'teachers', teacherQ, teacherSource],
-    queryFn: () => adminApi.listTeachers(teacherQ, teacherSource, 40, 0),
+    queryKey: ['ops', 'teachers', debouncedTeacherQ, teacherSource],
+    queryFn: () => adminApi.listTeachers(debouncedTeacherQ, teacherSource, 40, 0),
     enabled: authed === true && tab === 'teachers',
   });
 
   const commentsQuery = useQuery({
-    queryKey: ['ops', 'comments', commentFilter, commentQ],
-    queryFn: () => adminApi.listComments(commentFilter, commentQ, 40, 0),
+    queryKey: ['ops', 'comments', commentFilter, debouncedCommentQ],
+    queryFn: () => adminApi.listComments(commentFilter, debouncedCommentQ, 40, 0),
     enabled: authed === true && tab === 'comments',
   });
 
   const coursesQuery = useQuery({
-    queryKey: ['ops', 'courses', courseQ],
-    queryFn: () => adminApi.listCourses(courseQ, 50, 0),
+    queryKey: ['ops', 'courses', debouncedCourseQ],
+    queryFn: () => adminApi.listCourses(debouncedCourseQ, 50, 0),
     enabled: authed === true && tab === 'courses',
   });
 

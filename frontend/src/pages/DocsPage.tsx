@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Copy, ExternalLink, Play, Sparkles } from 'lucide-react';
 import { usePageMeta } from '../lib/pageMeta';
@@ -15,7 +15,7 @@ const READ_ENDPOINTS: EndpointItem[] = [
     path: '/api/search',
     params: ['q'],
     example: '/api/search?q=陈建海',
-    desc: '教师检索，支持中文姓名、全拼与首字母简拼',
+    desc: '教师检索，支持中文姓名、多音字全拼/简拼、同音字、学院简称与课程名组合查询',
   },
   {
     path: '/api/teacher/:tid',
@@ -48,7 +48,13 @@ const READ_ENDPOINTS: EndpointItem[] = [
     path: '/api/v2/suggest',
     params: ['q', 'limit'],
     example: '/api/v2/suggest?q=cjh',
-    desc: '统一联想接口，同时返回老师、课程与学院',
+    desc: '毫秒级融合联想接口，同时返回老师、课程（支持微甲/毛概/ADS等简称）与学院',
+  },
+  {
+    path: '/api/v2/teachers',
+    params: ['q', 'college', 'sort', 'minScore', 'limit', 'offset'],
+    example: '/api/v2/teachers?q=张丰+计院&limit=10',
+    desc: '教师分页检索，返回 total、hasMore 与关联课程',
   },
   {
     path: '/api/v2/discover',
@@ -95,6 +101,9 @@ export default function DocsPage() {
   const [activeExample, setActiveExample] = useState<string | null>(null);
   const [previewJson, setPreviewJson] = useState<string>('');
   const [loadingEx, setLoadingEx] = useState(false);
+  const tryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => tryAbortRef.current?.abort(), []);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const skillUrl = `${origin}/skills/course-schedule-planner/SKILL.md`;
@@ -127,21 +136,27 @@ export default function DocsPage() {
   }
 
   async function tryEndpoint(example: string) {
+    tryAbortRef.current?.abort();
     if (activeExample === example) {
       setActiveExample(null);
+      setLoadingEx(false);
       return;
     }
+    const ctrl = new AbortController();
+    tryAbortRef.current = ctrl;
     setActiveExample(example);
     setLoadingEx(true);
     setPreviewJson('');
     try {
-      const res = await fetch(example);
+      const res = await fetch(example, { signal: ctrl.signal });
       const data = await res.json();
+      if (ctrl.signal.aborted) return;
       setPreviewJson(JSON.stringify(data, null, 2).slice(0, 2600));
     } catch {
+      if (ctrl.signal.aborted) return;
       setPreviewJson('{"error": "请求失败"}');
     } finally {
-      setLoadingEx(false);
+      if (!ctrl.signal.aborted) setLoadingEx(false);
     }
   }
 
@@ -157,6 +172,14 @@ export default function DocsPage() {
         <div>
           <h1 className="hero-title-text">开放 API 与 Agent Skill</h1>
         </div>
+        <a
+          href="https://github.com/macanine/chalaoshi"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="docs-repo-link"
+        >
+          GitHub 开源仓库 <ExternalLink size={12} />
+        </a>
       </motion.header>
 
       {/* Agent Skill Hero Card — course-schedule-planner */}

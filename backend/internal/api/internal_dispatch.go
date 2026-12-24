@@ -115,6 +115,7 @@ func (s *Server) dispatchUpdateProfile(w http.ResponseWriter, r *http.Request, r
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 无效")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	if ok, msg := s.verifyTurnstile(r, body.TurnstileToken); !ok {
 		s.writeError(w, http.StatusForbidden, "turnstile_failed", msg)
 		return
@@ -145,7 +146,7 @@ func (s *Server) dispatchRateTeacher(w http.ResponseWriter, r *http.Request, raw
 	var body struct {
 		TID            string `json:"tid"`
 		Score          *int   `json:"score"`
-		RollCall       int    `json:"rollCall"`
+		RollCall       *int   `json:"rollCall"`
 		TurnstileToken string `json:"turnstileToken"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -157,7 +158,8 @@ func (s *Server) dispatchRateTeacher(w http.ResponseWriter, r *http.Request, raw
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 无效")
 		return
 	}
-	if body.Score == nil && body.RollCall == 0 {
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
+	if body.Score == nil && body.RollCall == nil {
 		s.writeError(w, http.StatusBadRequest, "empty_rating", "请至少选择评分或是否点名")
 		return
 	}
@@ -176,7 +178,7 @@ func (s *Server) dispatchRateTeacher(w http.ResponseWriter, r *http.Request, raw
 	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
 	s.invalidateGlobalCaches(r.Context())
-	s.writeJSON(w, http.StatusOK, detail)
+	s.writeJSON(w, http.StatusOK, detail.Normalize())
 }
 
 func (s *Server) dispatchCreateCourse(w http.ResponseWriter, r *http.Request, raw json.RawMessage) {
@@ -298,6 +300,7 @@ func (s *Server) dispatchCreateComment(w http.ResponseWriter, r *http.Request, r
 		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 无效")
 		return
 	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
 	if ok, msg := s.verifyTurnstile(r, body.TurnstileToken); !ok {
 		s.writeError(w, http.StatusForbidden, "turnstile_failed", msg)
 		return
@@ -314,12 +317,23 @@ func (s *Server) dispatchCreateComment(w http.ResponseWriter, r *http.Request, r
 	}
 	var updatedTeacher *store.TeacherDetailV2
 	if body.Score != nil || body.RollCall != 0 {
-		updatedTeacher, _ = s.db.RateTeacher(r.Context(), tid, vh, body.Score, body.RollCall)
+		var rcPtr *int
+		if body.RollCall != 0 {
+			rc := body.RollCall
+			rcPtr = &rc
+		}
+		updatedTeacher, _ = s.db.RateTeacher(r.Context(), tid, vh, body.Score, rcPtr)
 	} else {
 		updatedTeacher, _ = s.db.GetTeacherDetail(r.Context(), tid, vh)
 	}
+	if updatedTeacher != nil {
+		updatedTeacher.Normalize()
+	}
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("teacher:%d", tid))
 	s.cache.DeletePrefix(r.Context(), fmt.Sprintf("comments:%d", tid))
+	if comment.CourseName != "" {
+		s.invalidateCourseCache(r.Context(), comment.CourseName)
+	}
 	s.invalidateGlobalCaches(r.Context())
 	s.writeJSON(w, http.StatusCreated, map[string]any{"comment": comment, "teacher": updatedTeacher})
 }

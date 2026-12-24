@@ -17,6 +17,7 @@ declare global {
           'error-callback'?: () => void;
         }
       ) => string;
+      reset?: (widgetId: string) => void;
       remove: (widgetId: string) => void;
     };
   }
@@ -43,17 +44,21 @@ function loadTurnstileScript(): Promise<void> {
 
 export default function TurnstileBox({
   onToken,
+  resetKey = 0,
 }: {
   onToken: (token: string) => void;
+  resetKey?: number;
 }) {
   const { dark } = useTheme();
   const { data: config, refetch, isFetching } = useQuery({
     queryKey: ['config'],
-    queryFn: api.getConfig,
+    queryFn: ({ signal }) => api.getConfig({ signal }),
     staleTime: 30 * 1000,
   });
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const onTokenRef = useRef(onToken);
+  onTokenRef.current = onToken;
 
   useEffect(() => {
     if (!config?.turnstileEnabled || !config.turnstileSiteKey) return;
@@ -64,9 +69,9 @@ export default function TurnstileBox({
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: config.turnstileSiteKey,
           theme: dark ? 'dark' : 'light',
-          callback: (token) => onToken(token),
-          'expired-callback': () => onToken(''),
-          'error-callback': () => onToken(''),
+          callback: (token) => onTokenRef.current(token),
+          'expired-callback': () => onTokenRef.current(''),
+          'error-callback': () => onTokenRef.current(''),
         });
       })
       .catch(() => {});
@@ -80,7 +85,17 @@ export default function TurnstileBox({
         widgetIdRef.current = null;
       }
     };
-  }, [config?.turnstileEnabled, config?.turnstileSiteKey, dark, onToken]);
+  }, [config?.turnstileEnabled, config?.turnstileSiteKey, dark]);
+
+  useEffect(() => {
+    if (resetKey <= 0) return;
+    onTokenRef.current('');
+    if (widgetIdRef.current && window.turnstile?.reset) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {}
+    }
+  }, [resetKey]);
 
   if (!config) return null;
   const blockedByCampus = config.campusWriteRequired && !config.campusVerified;

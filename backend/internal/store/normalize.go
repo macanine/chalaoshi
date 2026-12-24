@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"chalaoshi-backend/internal/normalize"
+	"chalaoshi-backend/internal/security"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -110,28 +111,38 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 		rep.CoursesUpdated = len(cUpdates)
 	}
 
-	// 2. Backfill teachers.match_key & teachers.display_name
-	tRows, err := s.pool.Query(ctx, `SELECT tid, name, match_key, display_name FROM teachers`)
+	// 2. Backfill teachers.match_key, display_name, name_pinyin & name_initials
+	tRows, err := s.pool.Query(ctx, `SELECT tid, name, match_key, display_name, name_pinyin, name_initials FROM teachers`)
 	if err != nil {
 		return rep, err
 	}
-	var tUpdates []normUpdate
+	type teacherNormUpdate struct {
+		tid      int64
+		key      string
+		dsp      string
+		pinyin   string
+		initials string
+	}
+	var tUpdates []teacherNormUpdate
 	// Track existing tids and unique match_key -> tid for safe teacher_courses linking below.
 	existsTID := make(map[int64]bool)
 	mkToTID := make(map[string]int64)
 	mkCount := make(map[string]int)
 	for tRows.Next() {
 		var tid int64
-		var name, curKey, curDsp string
-		if err := tRows.Scan(&tid, &name, &curKey, &curDsp); err != nil {
+		var name, curKey, curDsp, curPy, curIni string
+		if err := tRows.Scan(&tid, &name, &curKey, &curDsp, &curPy, &curIni); err != nil {
 			tRows.Close()
 			return rep, err
 		}
 		existsTID[tid] = true
 		wantKey := normalize.TeacherMatchKey(name)
 		wantDsp := normalize.TeacherDisplayName(name)
-		if curKey != wantKey || curDsp != wantDsp {
-			tUpdates = append(tUpdates, normUpdate{id: tid, key: wantKey, dsp: wantDsp})
+		wantPy, wantIni := security.NamePinyin(name)
+		if curKey != wantKey || curDsp != wantDsp || curPy != wantPy || curIni != wantIni {
+			tUpdates = append(tUpdates, teacherNormUpdate{
+				tid: tid, key: wantKey, dsp: wantDsp, pinyin: wantPy, initials: wantIni,
+			})
 		}
 		if wantKey != "" {
 			mkCount[wantKey]++
@@ -153,7 +164,11 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 		}
 		batch := &pgx.Batch{}
 		for _, u := range tUpdates {
-			batch.Queue(`UPDATE teachers SET match_key = $2, display_name = $3 WHERE tid = $1`, u.id, u.key, u.dsp)
+			batch.Queue(`
+				UPDATE teachers
+				SET match_key = $2, display_name = $3, name_pinyin = $4, name_initials = $5
+				WHERE tid = $1
+			`, u.tid, u.key, u.dsp, u.pinyin, u.initials)
 		}
 		br := tx.SendBatch(ctx, batch)
 		for range tUpdates {

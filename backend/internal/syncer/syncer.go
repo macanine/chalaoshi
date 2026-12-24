@@ -37,6 +37,7 @@ type Syncer struct {
 	up         *upstream.Client
 	db         *store.Store
 	cache      *cache.MultiCache
+	onMutate   func()
 	enabled    bool
 	staleAfter time.Duration
 
@@ -81,6 +82,17 @@ func (s *Syncer) Close() {
 	close(s.queue)
 	s.mu.Unlock()
 	s.wg.Wait()
+}
+
+// SetOnMutate registers a hook invoked after upstream sync writes new teacher/course rows.
+func (s *Syncer) SetOnMutate(fn func()) {
+	s.onMutate = fn
+}
+
+func (s *Syncer) notifyMutated() {
+	if s.onMutate != nil {
+		s.onMutate()
+	}
 }
 
 func (s *Syncer) Enabled() bool { return s.enabled }
@@ -215,6 +227,7 @@ func (s *Syncer) SyncTeacherNow(ctx context.Context, tid int64, includeComments 
 		s.cache.DeletePrefix(ctx, fmt.Sprintf("teacher:%d", tid))
 		s.cache.DeletePrefix(ctx, fmt.Sprintf("comments:%d", tid))
 	}
+	s.notifyMutated()
 	return nil
 }
 
@@ -266,6 +279,7 @@ func (s *Syncer) SyncCourseGPANow(ctx context.Context, course string) error {
 			s.cache.DeletePrefix(ctx, "course:"+ck)
 		}
 	}
+	s.notifyMutated()
 	return nil
 }
 
@@ -279,6 +293,9 @@ func (s *Syncer) SyncSearchNow(ctx context.Context, q string) ([]upstream.Teache
 	}
 	for _, h := range hits {
 		_ = s.db.UpsertTeacherHit(ctx, h)
+	}
+	if len(hits) > 0 {
+		s.notifyMutated()
 	}
 	return hits, nil
 }

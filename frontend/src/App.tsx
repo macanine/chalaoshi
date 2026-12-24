@@ -262,7 +262,7 @@ function Shell() {
               href="https://github.com/macanine/chalaoshi"
               target="_blank"
               rel="noopener noreferrer"
-              className="icon-btn header-icon-btn"
+              className="icon-btn header-icon-btn header-github-btn"
               title="GitHub 开源仓库"
               aria-label="GitHub 开源仓库"
             >

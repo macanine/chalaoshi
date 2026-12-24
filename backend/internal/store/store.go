@@ -276,8 +276,9 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 		_, err = tx.Exec(ctx, `
 			INSERT INTO teacher_courses (
 				teacher_tid, teacher_name, course_id, course_name,
-				gpa_text, gpa_mean, gpa_std, sample_count_text, sample_count, source, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'upstream', now())
+				gpa_text, gpa_mean, gpa_std, sample_count_text, sample_count,
+				upstream_gpa_mean, upstream_sample_count, source, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $6, $9, 'upstream', now())
 			ON CONFLICT (course_name, teacher_name) DO UPDATE SET
 				teacher_tid = COALESCE(EXCLUDED.teacher_tid, teacher_courses.teacher_tid),
 				gpa_text = CASE WHEN EXCLUDED.gpa_text <> '' AND EXCLUDED.gpa_text <> 'N/A' THEN EXCLUDED.gpa_text ELSE teacher_courses.gpa_text END,
@@ -285,6 +286,8 @@ func (s *Store) UpsertTeacherDetail(ctx context.Context, d *upstream.TeacherDeta
 				gpa_std = COALESCE(EXCLUDED.gpa_std, teacher_courses.gpa_std),
 				sample_count_text = CASE WHEN EXCLUDED.sample_count_text <> '' THEN EXCLUDED.sample_count_text ELSE teacher_courses.sample_count_text END,
 				sample_count = GREATEST(EXCLUDED.sample_count, teacher_courses.sample_count),
+				upstream_gpa_mean = COALESCE(EXCLUDED.upstream_gpa_mean, teacher_courses.upstream_gpa_mean),
+				upstream_sample_count = GREATEST(EXCLUDED.upstream_sample_count, teacher_courses.upstream_sample_count),
 				updated_at = now()
 		`, d.TID, d.Name, courseID, cName, c.GPA, mean, std, c.Count, cnt)
 		if err != nil {
@@ -428,8 +431,9 @@ func (s *Store) UpsertCourseGPARows(ctx context.Context, courseName string, rows
 		_, err = tx.Exec(ctx, `
 			INSERT INTO teacher_courses (
 				teacher_tid, teacher_name, course_id, course_name,
-				gpa_text, gpa_mean, gpa_std, sample_count_text, sample_count, source, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'upstream', now())
+				gpa_text, gpa_mean, gpa_std, sample_count_text, sample_count,
+				upstream_gpa_mean, upstream_sample_count, source, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $6, $9, 'upstream', now())
 			ON CONFLICT (course_name, teacher_name) DO UPDATE SET
 				teacher_tid = COALESCE(teacher_courses.teacher_tid, EXCLUDED.teacher_tid),
 				gpa_text = CASE WHEN EXCLUDED.gpa_text <> '' AND EXCLUDED.gpa_text <> 'N/A' THEN EXCLUDED.gpa_text ELSE teacher_courses.gpa_text END,
@@ -437,6 +441,8 @@ func (s *Store) UpsertCourseGPARows(ctx context.Context, courseName string, rows
 				gpa_std = COALESCE(EXCLUDED.gpa_std, teacher_courses.gpa_std),
 				sample_count_text = CASE WHEN EXCLUDED.sample_count_text <> '' THEN EXCLUDED.sample_count_text ELSE teacher_courses.sample_count_text END,
 				sample_count = GREATEST(EXCLUDED.sample_count, teacher_courses.sample_count),
+				upstream_gpa_mean = COALESCE(EXCLUDED.upstream_gpa_mean, teacher_courses.upstream_gpa_mean),
+				upstream_sample_count = GREATEST(EXCLUDED.upstream_sample_count, teacher_courses.upstream_sample_count),
 				updated_at = now()
 		`, matchedTID, tName, courseID, courseName, r.GPA, mean, std, r.Count, cnt)
 		if err != nil {
@@ -918,9 +924,22 @@ func (s *Store) GetComments(ctx context.Context, f CommentFilter) ([]CommentV2, 
 		argIdx++
 	}
 	if f.CourseName != "" {
-		where = append(where, fmt.Sprintf("c.course_name = $%d", argIdx))
-		args = append(args, f.CourseName)
-		argIdx++
+		ck := normalize.CourseCanonicalKey(f.CourseName)
+		dsp := normalize.CourseDisplayName(f.CourseName)
+		if ck != "" {
+			where = append(where, fmt.Sprintf(`c.course_name IN (
+				SELECT name FROM courses WHERE canonical_key = $%d
+				UNION
+				SELECT display_name FROM courses WHERE canonical_key = $%d AND display_name <> ''
+				UNION VALUES ($%d), ($%d)
+			)`, argIdx, argIdx, argIdx+1, argIdx+2))
+			args = append(args, ck, f.CourseName, dsp)
+			argIdx += 3
+		} else {
+			where = append(where, fmt.Sprintf("c.course_name = $%d", argIdx))
+			args = append(args, f.CourseName)
+			argIdx++
+		}
 	}
 	if f.Tag != "" {
 		where = append(where, fmt.Sprintf("$%d = ANY(c.tags)", argIdx))
@@ -1243,7 +1262,7 @@ func (s *Store) GetDiscover(ctx context.Context) (*DiscoverResult, error) {
 
 func (s *Store) recentActiveTeachers(ctx context.Context) ([]TeacherHit, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT tid, name, college, effective_score, effective_rating_count, effective_comment_count, effective_roll_call_rate, source
+		SELECT tid, COALESCE(NULLIF(display_name, ''), name), college, title, effective_score, effective_rating_count, effective_comment_count, effective_roll_call_rate, source
 		FROM teachers
 		ORDER BY view_count DESC, updated_at DESC
 		LIMIT 8
@@ -1255,16 +1274,17 @@ func (s *Store) recentActiveTeachers(ctx context.Context) ([]TeacherHit, error) 
 	out := make([]TeacherHit, 0, 8)
 	for rows.Next() {
 		var tid int64
-		var name, college, source string
+		var name, college, title, source string
 		var score, rc *float64
 		var ratingCount, commentCount int
-		if err := rows.Scan(&tid, &name, &college, &score, &ratingCount, &commentCount, &rc, &source); err != nil {
+		if err := rows.Scan(&tid, &name, &college, &title, &score, &ratingCount, &commentCount, &rc, &source); err != nil {
 			return nil, err
 		}
 		out = append(out, TeacherHit{
 			TID:          strconv.FormatInt(tid, 10),
 			Name:         name,
 			College:      college,
+			Title:        title,
 			Score:        formatScore(score),
 			RatingCount:  ratingCount,
 			CommentCount: commentCount,
@@ -1650,20 +1670,26 @@ func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, t
 			local_gpa_sum = EXCLUDED.local_gpa_sum,
 			local_gpa_count = EXCLUDED.local_gpa_count,
 			gpa_mean = CASE
-				WHEN teacher_courses.source = 'local' OR teacher_courses.gpa_mean IS NULL THEN EXCLUDED.gpa_mean
-				ELSE ((teacher_courses.gpa_mean * GREATEST(teacher_courses.sample_count, 1)) + EXCLUDED.local_gpa_sum) / (GREATEST(teacher_courses.sample_count, 1) + EXCLUDED.local_gpa_count)
+				WHEN teacher_courses.source = 'local' OR COALESCE(teacher_courses.upstream_gpa_mean, teacher_courses.gpa_mean) IS NULL THEN EXCLUDED.gpa_mean
+				ELSE (
+					(COALESCE(teacher_courses.upstream_gpa_mean, teacher_courses.gpa_mean) * GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 1))
+					+ EXCLUDED.local_gpa_sum
+				) / (GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 1) + EXCLUDED.local_gpa_count)
 			END,
 			gpa_text = CASE
-				WHEN teacher_courses.source = 'local' OR teacher_courses.gpa_mean IS NULL THEN EXCLUDED.gpa_text
-				ELSE to_char(((teacher_courses.gpa_mean * GREATEST(teacher_courses.sample_count, 1)) + EXCLUDED.local_gpa_sum) / (GREATEST(teacher_courses.sample_count, 1) + EXCLUDED.local_gpa_count), 'FM9.00')
+				WHEN teacher_courses.source = 'local' OR COALESCE(teacher_courses.upstream_gpa_mean, teacher_courses.gpa_mean) IS NULL THEN EXCLUDED.gpa_text
+				ELSE to_char((
+					(COALESCE(teacher_courses.upstream_gpa_mean, teacher_courses.gpa_mean) * GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 1))
+					+ EXCLUDED.local_gpa_sum
+				) / (GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 1) + EXCLUDED.local_gpa_count), 'FM9.00')
 			END,
 			sample_count = CASE
 				WHEN teacher_courses.source = 'local' THEN EXCLUDED.local_gpa_count
-				ELSE GREATEST(teacher_courses.sample_count, EXCLUDED.local_gpa_count)
+				ELSE GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 0) + EXCLUDED.local_gpa_count
 			END,
 			sample_count_text = CASE
 				WHEN teacher_courses.source = 'local' THEN EXCLUDED.sample_count_text
-				ELSE teacher_courses.sample_count_text
+				ELSE (GREATEST(COALESCE(NULLIF(teacher_courses.upstream_sample_count, 0), teacher_courses.sample_count), 0) + EXCLUDED.local_gpa_count)::text
 			END,
 			updated_at = now()
 	`, teacherTID, teacherName, courseID, courseName, gpaText, locAvg, locStd, cntText, locCnt, locSum)
@@ -1674,11 +1700,13 @@ func (s *Store) ReportGPA(ctx context.Context, courseName, teacherName string, t
 	return tx.Commit(ctx)
 }
 
-func (s *Store) RateTeacher(ctx context.Context, tid int64, voterHash string, score *int, rollCall int) (*TeacherDetailV2, error) {
+// RateTeacher updates the viewer's anonymous score and/or roll-call vote.
+// A nil rollCall leaves any prior vote untouched; a pointer to 0 clears the roll-call vote.
+func (s *Store) RateTeacher(ctx context.Context, tid int64, voterHash string, score *int, rollCall *int) (*TeacherDetailV2, error) {
 	if score != nil && (*score < 1 || *score > 10) {
 		return nil, invalid("评分须为 1 到 10 的整数")
 	}
-	if rollCall < -1 || rollCall > 1 {
+	if rollCall != nil && (*rollCall < -1 || *rollCall > 1) {
 		return nil, invalid("无效的点名投票值")
 	}
 
@@ -1701,14 +1729,18 @@ func (s *Store) RateTeacher(ctx context.Context, tid int64, voterHash string, sc
 		return nil, err
 	}
 
+	insertRC := 0
+	if rollCall != nil {
+		insertRC = *rollCall
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO teacher_ratings (tid, voter_hash, score, roll_call, updated_at)
 		VALUES ($1, $2, $3, $4, now())
 		ON CONFLICT (tid, voter_hash) DO UPDATE SET
 			score = COALESCE(EXCLUDED.score, teacher_ratings.score),
-			roll_call = CASE WHEN EXCLUDED.roll_call <> 0 THEN EXCLUDED.roll_call ELSE teacher_ratings.roll_call END,
+			roll_call = CASE WHEN $5::boolean THEN EXCLUDED.roll_call ELSE teacher_ratings.roll_call END,
 			updated_at = now()
-	`, tid, voterHash, score, rollCall)
+	`, tid, voterHash, score, insertRC, rollCall != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1757,7 +1789,7 @@ func (s *Store) RateTeacher(ctx context.Context, tid int64, voterHash string, sc
 
 func (s *Store) CreateComment(ctx context.Context, tid int64, courseName, content string, tags []string, authorHash string) (*CommentV2, error) {
 	content = security.CleanText(content, 2000)
-	courseName = security.CleanText(courseName, 80)
+	courseName = normalize.CourseDisplayName(security.CleanText(courseName, 80))
 	if len([]rune(content)) < 2 {
 		return nil, invalid("评论内容至少 2 个字")
 	}
@@ -1913,15 +1945,19 @@ func (s *Store) VoteComment(ctx context.Context, commentID int64, voterHash stri
 
 func (s *Store) ReportComment(ctx context.Context, commentID int64) (int64, error) {
 	var tid int64
+	var status string
 	err := s.pool.QueryRow(ctx, `
 		UPDATE comments SET
 			report_count = report_count + 1,
 			status = CASE WHEN report_count + 1 >= 5 THEN 'hidden' ELSE status END
 		WHERE id = $1
-		RETURNING tid
-	`, commentID).Scan(&tid)
+		RETURNING tid, status
+	`, commentID).Scan(&tid, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotFound
+	}
+	if err == nil && status == "hidden" {
+		s.recountTeacherComments(ctx, tid)
 	}
 	return tid, err
 }

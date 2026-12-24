@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"chalaoshi-backend/internal/normalize"
 	"chalaoshi-backend/internal/security"
 	"github.com/jackc/pgx/v5"
 )
@@ -506,21 +507,25 @@ func (s *Store) AdminUpdateTeacher(ctx context.Context, tid int64, in AdminTeach
 		return invalid("老师姓名不能为空")
 	}
 	py, initials := security.NamePinyin(name)
+	mk := normalize.TeacherMatchKey(name)
+	dsp := normalize.TeacherDisplayName(name)
 	ct, err := s.pool.Exec(ctx, `
 		UPDATE teachers SET
 			name = $2,
-			name_pinyin = $3,
-			name_initials = $4,
-			college = $5,
-			title = $6,
-			department = $7,
-			email = $8,
-			office = $9,
-			research_areas = $10,
-			bio = $11,
+			match_key = $3,
+			display_name = $4,
+			name_pinyin = $5,
+			name_initials = $6,
+			college = $7,
+			title = $8,
+			department = $9,
+			email = $10,
+			office = $11,
+			research_areas = $12,
+			bio = $13,
 			updated_at = now()
 		WHERE tid = $1
-	`, tid, name, py, initials,
+	`, tid, name, mk, dsp, py, initials,
 		strings.TrimSpace(in.College),
 		strings.TrimSpace(in.Title),
 		strings.TrimSpace(in.Department),
@@ -667,6 +672,11 @@ func (s *Store) recountTeacherComments(ctx context.Context, tid int64) {
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE teachers SET
 			local_comment_count = (SELECT count(*) FROM comments WHERE tid = $1 AND source = 'local' AND status = 'visible'),
+			effective_comment_count = GREATEST(
+				(SELECT count(*) FROM comments WHERE tid = $1 AND status = 'visible'),
+				CASE WHEN comments_synced THEN 0 ELSE upstream_comment_count END +
+				(SELECT count(*) FROM comments WHERE tid = $1 AND source = 'local' AND status = 'visible')
+			),
 			updated_at = now()
 		WHERE tid = $1
 	`, tid)

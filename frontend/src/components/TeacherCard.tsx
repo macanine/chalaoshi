@@ -45,7 +45,7 @@ function TeacherCard({ teacher }: { teacher: TeacherHit }) {
       onFocus={prefetchNow}
       onTouchStart={prefetchNow}
     >
-      <Link to={`/teacher/${teacher.tid}`} style={{ display: 'block' }}>
+      <Link to={`/teacher/${teacher.tid}`} className="teacher-card-link">
         <div className="teacher-card-top">
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
