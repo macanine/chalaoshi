@@ -92,8 +92,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/v2/teachers", s.withReadLimit(s.handleV2ListTeachers))
 	mux.HandleFunc("GET /api/v2/teachers/{tid}", s.withReadLimit(s.handleV2TeacherDetail))
 	mux.HandleFunc("GET /api/v2/teachers/{tid}/comments", s.withReadLimit(s.handleV2Comments))
+	mux.HandleFunc("GET /api/v2/teachers/{tid}/sections", s.withReadLimit(s.handleV2TeacherSections))
 	mux.HandleFunc("GET /api/v2/courses", s.withReadLimit(s.handleV2ListCourses))
 	mux.HandleFunc("GET /api/v2/courses/{name}", s.withReadLimit(s.handleV2CourseDetail))
+	mux.HandleFunc("GET /api/v2/courses/{name}/sections", s.withReadLimit(s.handleV2CourseSections))
 	mux.HandleFunc("GET /api/v2/compare", s.withReadLimit(s.handleV2Compare))
 
 	// --- On-Demand Upstream Sync (Read-Rate-Limited) ---
@@ -550,11 +552,12 @@ func (s *Server) loadCourseDetailLocalFirst(ctx context.Context, course string) 
 			}
 			return detail, nil
 		}
+		hasCatalog := detail.Code != "" || len(detail.Offerings) > 0 || detail.TotalSections > 0
 		if s.syncer.Enabled() {
 			if sErr := s.syncer.SyncCourseGPANow(ctx, course); sErr == nil {
 				fresh, _, fErr := s.db.GetCourseDetail(ctx, course)
 				return fresh, fErr
-			} else {
+			} else if !hasCatalog {
 				return store.CourseDetail{}, sErr
 			}
 		}
@@ -942,12 +945,50 @@ func (s *Server) handleV2Comments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV2ListCourses(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	limit := parseIntParam(r.URL.Query().Get("limit"), 30, 1, 50)
-	if len([]rune(q)) > 60 {
-		s.writeError(w, http.StatusBadRequest, "invalid_param", "搜索关键词过长")
+	qp := r.URL.Query()
+	q := strings.TrimSpace(qp.Get("q"))
+	category := strings.TrimSpace(qp.Get("category"))
+	group := strings.TrimSpace(qp.Get("group"))
+	badge := strings.TrimSpace(qp.Get("badge"))
+	cert := strings.TrimSpace(qp.Get("cert"))
+	tag := strings.TrimSpace(qp.Get("tag"))
+	college := strings.TrimSpace(qp.Get("college"))
+	hasGPA := qp.Get("hasGpa") == "1" || qp.Get("hasGpa") == "true"
+	limit := parseIntParam(qp.Get("limit"), 30, 1, 60)
+	offset := parseIntParam(qp.Get("offset"), 0, 0, 20000)
+
+	if len([]rune(q)) > 60 || len([]rune(category)) > 30 || len([]rune(group)) > 30 ||
+		len([]rune(badge)) > 30 || len([]rune(cert)) > 30 || len([]rune(tag)) > 20 || len([]rune(college)) > 60 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "搜索或筛选参数过长")
 		return
 	}
+
+	if s.search != nil && s.search.Ready() {
+		res, ok := s.search.SearchCoursesFiltered(store.CourseSearchFilter{
+			Query:        q,
+			College:      college,
+			Category:     category,
+			GeneralGroup: group,
+			GeneralBadge: badge,
+			Cert:         cert,
+			Tag:          tag,
+			HasGPA:       hasGPA,
+			Limit:        limit,
+			Offset:       offset,
+		})
+		if ok {
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"query":   q,
+				"courses": store.NonNilCourseHits(res.Courses),
+				"total":   res.Total,
+				"hasMore": res.HasMore,
+				"limit":   limit,
+				"offset":  offset,
+			})
+			return
+		}
+	}
+
 	courses, err := s.searchCoursesCached(r.Context(), q, limit)
 	if err != nil {
 		s.handleUpstreamError(w, err)
@@ -956,6 +997,10 @@ func (s *Server) handleV2ListCourses(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"query":   q,
 		"courses": courses,
+		"total":   len(courses),
+		"hasMore": false,
+		"limit":   limit,
+		"offset":  offset,
 	})
 }
 
@@ -976,6 +1021,57 @@ func (s *Server) handleV2CourseDetail(w http.ResponseWriter, r *http.Request) {
 		s.background(func(ctx context.Context) { s.db.RecordRecentCourse(ctx, course) })
 	}
 	s.writeJSON(w, http.StatusOK, detail.Normalize())
+}
+
+func (s *Server) handleV2CourseSections(w http.ResponseWriter, r *http.Request) {
+	course := strings.TrimSpace(r.PathValue("name"))
+	if course == "" || len([]rune(course)) > 80 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "课程名无效")
+		return
+	}
+	term := strings.TrimSpace(r.URL.Query().Get("term"))
+	if len(term) > 20 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "学期参数无效")
+		return
+	}
+	limit := parseIntParam(r.URL.Query().Get("limit"), 150, 1, 300)
+	ck := normalize.CourseCanonicalKey(course)
+	if ck == "" {
+		ck = course
+	}
+	cacheKey := fmt.Sprintf("course:%s:sec:%s:%d", ck, term, limit)
+	page, err := cache.GetOrLoad(r.Context(), s.cache, cacheKey, 2*time.Minute, 10*time.Minute, func(ctx context.Context) (store.SectionsPage, error) {
+		return s.db.GetCourseSections(ctx, course, term, limit)
+	})
+	if err != nil {
+		s.handleUpstreamError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) handleV2TeacherSections(w http.ResponseWriter, r *http.Request) {
+	tid, err := parseTID(r.PathValue("tid"))
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "invalid_tid", "tid 必须为正整数")
+		return
+	}
+	tid = s.db.ResolveTeacherTID(r.Context(), tid)
+	term := strings.TrimSpace(r.URL.Query().Get("term"))
+	if len(term) > 20 {
+		s.writeError(w, http.StatusBadRequest, "invalid_param", "学期参数无效")
+		return
+	}
+	limit := parseIntParam(r.URL.Query().Get("limit"), 80, 1, 200)
+	cacheKey := fmt.Sprintf("teacher:%d:sec:%s:%d", tid, term, limit)
+	page, err := cache.GetOrLoad(r.Context(), s.cache, cacheKey, 2*time.Minute, 10*time.Minute, func(ctx context.Context) (store.SectionsPage, error) {
+		return s.db.GetTeacherSections(ctx, tid, term, limit)
+	})
+	if err != nil {
+		s.handleUpstreamError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleV2Compare(w http.ResponseWriter, r *http.Request) {

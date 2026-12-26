@@ -214,6 +214,64 @@ func courseNames(list []store.CourseHit) []string {
 	return out
 }
 
+func TestCourseCatalogSearchAndFilter(t *testing.T) {
+	eng := NewFromData(&store.SearchSnapshotData{
+		Courses: []store.SearchCourseRow{
+			{
+				ID: 1, Name: "创业启程", CanonicalKey: "创业启程", DisplayName: "创业启程",
+				Code: "MGMT0306G", OldCode: "031P0020", AllCodes: []string{"MGMT0306G", "031P0020"},
+				College: "管理学院", Credits: floatPtr(2.0), WeeklyHours: "2.0-0.0",
+				Category: "通识选修", GeneralGroup: "当代社会", GeneralBadge: "普通通识课程",
+				CertTypes: []string{"创新创业类"}, LatestTerm: "2026-2027 春夏", Source: "upstream",
+			},
+			{
+				ID: 2, Name: "丝绸之路艺术", CanonicalKey: "丝绸之路艺术", DisplayName: "丝绸之路艺术",
+				Code: "SAA0901G", OldCode: "0412S011", AllCodes: []string{"SAA0901G", "0412S011"},
+				College: "艺术与考古学院", Credits: floatPtr(3.0), WeeklyHours: "2.0-2.0",
+				Category: "通识选修", GeneralGroup: "文艺审美", GeneralBadge: "通识核心课程",
+				CertTypes: []string{"美育类"}, LatestTerm: "2026-2027 春夏", Source: "upstream",
+			},
+			{
+				ID: 3, Name: "热学", CanonicalKey: "热学", DisplayName: "热学",
+				Code: "PHY1009G", OldCode: "061B0200", AllCodes: []string{"PHY1009G", "061B0200", "PHY1009GZ"},
+				College: "物理学院", Credits: floatPtr(3.0), WeeklyHours: "3.0-0.0",
+				Category: "通识必修", ProgramTags: []string{"竺院"}, LatestTerm: "2026-2027 春夏", Source: "upstream",
+			},
+		},
+	})
+
+	// Search by new code, old code, secondary code, cert shorthand
+	for _, tc := range []struct {
+		q, want string
+	}{
+		{"MGMT0306G", "创业启程"},
+		{"031P0020", "创业启程"},
+		{"PHY1009GZ", "热学"},
+		{"双创", "创业启程"},
+		{"美育", "丝绸之路艺术"},
+		{"通识核心", "丝绸之路艺术"},
+	} {
+		hits, ok := eng.SearchCourses(tc.q, 5)
+		if !ok || len(hits) == 0 || hits[0].Name != tc.want {
+			t.Errorf("SearchCourses(%q) = %v, want top %q", tc.q, courseNames(hits), tc.want)
+		}
+	}
+
+	// Structured filters
+	res, ok := eng.SearchCoursesFiltered(store.CourseSearchFilter{Cert: "双创", Limit: 10})
+	if !ok || res.Total != 1 || res.Courses[0].Name != "创业启程" {
+		t.Errorf("filter Cert=双创 got %+v", res)
+	}
+	res, ok = eng.SearchCoursesFiltered(store.CourseSearchFilter{GeneralBadge: "通识核心", Limit: 10})
+	if !ok || res.Total != 1 || res.Courses[0].Name != "丝绸之路艺术" {
+		t.Errorf("filter GeneralBadge=通识核心 got %+v", res)
+	}
+	res, ok = eng.SearchCoursesFiltered(store.CourseSearchFilter{Tag: "竺院", Limit: 10})
+	if !ok || res.Total != 1 || res.Courses[0].Name != "热学" {
+		t.Errorf("filter Tag=竺院 got %+v", res)
+	}
+}
+
 func BenchmarkSearchEngine10K(b *testing.B) {
 	// Realistic ZJU production scale: 10,300 teachers, 5,400 courses, 20,000 links
 	surnames := []string{"陈", "张", "王", "李", "刘", "杨", "黄", "赵", "吴", "周", "曾", "单", "仇", "沈", "林", "徐", "孙", "胡", "朱", "高"}

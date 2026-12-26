@@ -113,6 +113,12 @@ type TeacherHit struct {
 
 type CourseGPA struct {
 	Name        string   `json:"name"`
+	Code        string   `json:"code,omitempty"`
+	College     string   `json:"college,omitempty"`
+	Credits     *float64 `json:"credits,omitempty"`
+	Category    string   `json:"category,omitempty"`
+	CertTypes   []string `json:"certTypes,omitempty"`
+	RecentTerms []string `json:"recentTerms,omitempty"`
 	GPA         string   `json:"gpa"`
 	Count       string   `json:"count"`
 	GPAMean     *float64 `json:"gpaMean,omitempty"`
@@ -169,10 +175,92 @@ type CommentPage struct {
 	Comments []CommentV2 `json:"comments"`
 }
 
+type CourseCatalogEntry struct {
+	Term            string   `json:"term"`
+	TermLabel       string   `json:"termLabel"`
+	Code            string   `json:"code"`
+	OldCode         string   `json:"oldCode,omitempty"`
+	DisplayCode     string   `json:"displayCode,omitempty"`
+	Name            string   `json:"name"`
+	Credits         *float64 `json:"credits,omitempty"`
+	WeeklyHours     string   `json:"weeklyHours,omitempty"`
+	College         string   `json:"college,omitempty"`
+	Category        string   `json:"category,omitempty"`
+	GeneralGroup    string   `json:"generalGroup,omitempty"`
+	GeneralBadge    string   `json:"generalBadge,omitempty"`
+	CertTypes       []string `json:"certTypes,omitempty"`
+	ProgramTags     []string `json:"programTags,omitempty"`
+	HasPrerequisite bool     `json:"hasPrerequisite,omitempty"`
+	SubTerm         string   `json:"subTerm,omitempty"`
+}
+
+type SectionTermOption struct {
+	Term      string `json:"term"`
+	TermLabel string `json:"termLabel"`
+	Count     int    `json:"count"`
+}
+
+type CourseSection struct {
+	Xkkh         string   `json:"xkkh"`
+	Term         string   `json:"term"`
+	TermLabel    string   `json:"termLabel"`
+	SubTerm      string   `json:"subTerm,omitempty"`
+	CourseCode   string   `json:"courseCode,omitempty"`
+	CourseName   string   `json:"courseName,omitempty"`
+	TeacherNames []string `json:"teacherNames"`
+	TeacherTIDs  []string `json:"teacherTids,omitempty"`
+	College      string   `json:"college,omitempty"`
+	Credits      *float64 `json:"credits,omitempty"`
+	WeeklyHours  string   `json:"weeklyHours,omitempty"`
+	Schedule     string   `json:"schedule,omitempty"`
+	Location     string   `json:"location,omitempty"`
+	Campus       string   `json:"campus,omitempty"`
+	ExamTime     string   `json:"examTime,omitempty"`
+	MidtermTime  string   `json:"midtermTime,omitempty"`
+	Enrolled     int      `json:"enrolled,omitempty"`
+	MajorTarget  string   `json:"majorTarget,omitempty"`
+}
+
+type SectionsPage struct {
+	Term     string              `json:"term"`
+	Terms    []SectionTermOption `json:"terms"`
+	Total    int                 `json:"total"`
+	Sections []CourseSection     `json:"sections"`
+}
+
 type CourseDetail struct {
-	Course   string             `json:"course"`
-	Variants []string           `json:"variants,omitempty"`
-	Rows     []CourseTeacherRow `json:"rows"`
+	Course           string               `json:"course"`
+	EnglishName      string               `json:"englishName,omitempty"`
+	Code             string               `json:"code,omitempty"`
+	OldCode          string               `json:"oldCode,omitempty"`
+	Codes            []string             `json:"codes,omitempty"`
+	College          string               `json:"college,omitempty"`
+	Credits          *float64             `json:"credits,omitempty"`
+	WeeklyHours      string               `json:"weeklyHours,omitempty"`
+	TotalHours       string               `json:"totalHours,omitempty"`
+	CourseType       string               `json:"courseType,omitempty"`
+	Category         string               `json:"category,omitempty"`
+	GeneralGroup     string               `json:"generalGroup,omitempty"`
+	GeneralBadge     string               `json:"generalBadge,omitempty"`
+	CertTypes        []string             `json:"certTypes,omitempty"`
+	ProgramTags      []string             `json:"programTags,omitempty"`
+	HasPrerequisite  *bool                `json:"hasPrerequisite,omitempty"`
+	Prerequisites    string               `json:"prerequisites,omitempty"`
+	AllowExempt      string               `json:"allowExempt,omitempty"`
+	AllowMakeup      string               `json:"allowMakeup,omitempty"`
+	RecommendedGrade string               `json:"recommendedGrade,omitempty"`
+	Textbooks        string               `json:"textbooks,omitempty"`
+	Status           string               `json:"status,omitempty"`
+	TermsOffered     []string             `json:"termsOffered,omitempty"`
+	FirstTerm        string               `json:"firstTerm,omitempty"`
+	LatestTerm       string               `json:"latestTerm,omitempty"`
+	SubTerm          string               `json:"subTerm,omitempty"`
+	Offerings        []CourseCatalogEntry `json:"offerings,omitempty"`
+	SectionTerms     []SectionTermOption  `json:"sectionTerms,omitempty"`
+	TotalSections    int                  `json:"totalSections,omitempty"`
+	Sections         []CourseSection      `json:"sections,omitempty"`
+	Variants         []string             `json:"variants,omitempty"`
+	Rows             []CourseTeacherRow   `json:"rows"`
 }
 
 type CourseList struct {
@@ -228,32 +316,35 @@ type CreateTeacherInput struct {
 }
 
 type TeacherDetailV2 struct {
-	TID               string           `json:"tid"`
-	Name              string           `json:"name"`
-	NamePinyin        string           `json:"namePinyin"`
-	College           string           `json:"college"`
-	Title             string           `json:"title"`
-	Department        string           `json:"department"`
-	Email             string           `json:"email"`
-	Office            string           `json:"office"`
-	ResearchAreas     string           `json:"researchAreas"`
-	Bio               string           `json:"bio"`
-	Source            string           `json:"source"`
-	Score             string           `json:"score"`
-	ScoreNum          *float64         `json:"scoreNum"`
-	RatingCount       int              `json:"ratingCount"`
-	RollCallRate      string           `json:"rollCallRate"`
-	RollCallRateNum   *float64         `json:"rollCallRateNum"`
-	CommentCount      int              `json:"commentCount"`
-	ViewCount         int64            `json:"viewCount"`
-	LastSyncedAt      *time.Time       `json:"lastSyncedAt"`
-	DetailSynced      bool             `json:"detailSynced"`
-	CommentsSynced    bool             `json:"commentsSynced"`
-	Courses           []CourseGPA      `json:"courses"`
-	Breakdown         TeacherBreakdown `json:"breakdown"`
-	ScoreDistribution []ScoreBucket    `json:"scoreDistribution"`
-	TopTags           []TagCount       `json:"topTags"`
-	ViewerRating      *ViewerRating    `json:"viewerRating,omitempty"`
+	TID               string              `json:"tid"`
+	Name              string              `json:"name"`
+	NamePinyin        string              `json:"namePinyin"`
+	College           string              `json:"college"`
+	Title             string              `json:"title"`
+	Department        string              `json:"department"`
+	Email             string              `json:"email"`
+	Office            string              `json:"office"`
+	ResearchAreas     string              `json:"researchAreas"`
+	Bio               string              `json:"bio"`
+	Source            string              `json:"source"`
+	Score             string              `json:"score"`
+	ScoreNum          *float64            `json:"scoreNum"`
+	RatingCount       int                 `json:"ratingCount"`
+	RollCallRate      string              `json:"rollCallRate"`
+	RollCallRateNum   *float64            `json:"rollCallRateNum"`
+	CommentCount      int                 `json:"commentCount"`
+	ViewCount         int64               `json:"viewCount"`
+	LastSyncedAt      *time.Time          `json:"lastSyncedAt"`
+	DetailSynced      bool                `json:"detailSynced"`
+	CommentsSynced    bool                `json:"commentsSynced"`
+	Courses           []CourseGPA         `json:"courses"`
+	SectionTerms      []SectionTermOption `json:"sectionTerms,omitempty"`
+	TotalSections     int                 `json:"totalSections,omitempty"`
+	Sections          []CourseSection     `json:"sections,omitempty"`
+	Breakdown         TeacherBreakdown    `json:"breakdown"`
+	ScoreDistribution []ScoreBucket       `json:"scoreDistribution"`
+	TopTags           []TagCount          `json:"topTags"`
+	ViewerRating      *ViewerRating       `json:"viewerRating,omitempty"`
 }
 
 type TagCount struct {
@@ -276,14 +367,42 @@ type CommentV2 struct {
 }
 
 type CourseHit struct {
-	ID           int64    `json:"id"`
-	Name         string   `json:"name"`
-	Code         string   `json:"code,omitempty"`
-	College      string   `json:"college,omitempty"`
-	TeacherCount int      `json:"teacherCount"`
-	VariantCount int      `json:"variantCount,omitempty"`
-	AvgGPA       *float64 `json:"avgGpa,omitempty"`
-	Source       string   `json:"source"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	EnglishName     string   `json:"englishName,omitempty"`
+	Code            string   `json:"code,omitempty"`
+	OldCode         string   `json:"oldCode,omitempty"`
+	Codes           []string `json:"codes,omitempty"`
+	College         string   `json:"college,omitempty"`
+	Credits         *float64 `json:"credits,omitempty"`
+	WeeklyHours     string   `json:"weeklyHours,omitempty"`
+	Category        string   `json:"category,omitempty"`
+	GeneralGroup    string   `json:"generalGroup,omitempty"`
+	GeneralBadge    string   `json:"generalBadge,omitempty"`
+	CertTypes       []string `json:"certTypes,omitempty"`
+	ProgramTags     []string `json:"programTags,omitempty"`
+	HasPrerequisite *bool    `json:"hasPrerequisite,omitempty"`
+	Status          string   `json:"status,omitempty"`
+	LatestTerm      string   `json:"latestTerm,omitempty"`
+	SubTerm         string   `json:"subTerm,omitempty"`
+	TeacherCount    int      `json:"teacherCount"`
+	GPATeacherCount int      `json:"gpaTeacherCount,omitempty"`
+	VariantCount    int      `json:"variantCount,omitempty"`
+	AvgGPA          *float64 `json:"avgGpa,omitempty"`
+	Source          string   `json:"source"`
+}
+
+type CourseSearchFilter struct {
+	Query        string
+	College      string
+	Category     string
+	GeneralGroup string
+	GeneralBadge string
+	Cert         string
+	Tag          string
+	HasGPA       bool
+	Limit        int
+	Offset       int
 }
 
 type CourseTeacherRow struct {
@@ -299,6 +418,7 @@ type CourseTeacherRow struct {
 	GPAStd       *float64 `json:"gpaStd,omitempty"`
 	Count        string   `json:"count"`
 	SampleCount  int      `json:"sampleCount"`
+	RecentTerms  []string `json:"recentTerms,omitempty"`
 	Variant      string   `json:"variant,omitempty"`
 	Source       string   `json:"source"`
 }

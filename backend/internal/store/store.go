@@ -592,7 +592,18 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 					COALESCE(NULLIF(c.canonical_key, ''), c.name) AS ckey,
 					COALESCE(NULLIF(c.display_name, ''), c.name) AS dname,
 					c.code,
+					c.old_code,
 					c.college,
+					c.credits,
+					c.weekly_hours,
+					c.category,
+					c.general_group,
+					c.general_badge,
+					COALESCE(c.cert_types, '{}') AS cert_types,
+					COALESCE(c.program_tags, '{}') AS program_tags,
+					c.has_prerequisite,
+					c.latest_term,
+					c.sub_term,
 					c.source,
 					COUNT(tc.id) AS tc_cnt,
 					SUM(CASE WHEN tc.gpa_mean IS NOT NULL THEN tc.gpa_mean ELSE 0 END) AS gpa_sum,
@@ -607,18 +618,32 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 					(ARRAY_AGG(id ORDER BY tc_cnt DESC, id ASC))[1] AS id,
 					(ARRAY_AGG(dname ORDER BY tc_cnt DESC, id ASC))[1] AS name,
 					COALESCE(MAX(NULLIF(code, '')), '') AS code,
+					COALESCE(MAX(NULLIF(old_code, '')), '') AS old_code,
 					COALESCE(MAX(NULLIF(college, '')), '') AS college,
+					MAX(credits) AS credits,
+					COALESCE(MAX(NULLIF(weekly_hours, '')), '') AS weekly_hours,
+					COALESCE(MAX(NULLIF(category, '')), '') AS category,
+					COALESCE(MAX(NULLIF(general_group, '')), '') AS general_group,
+					COALESCE(MAX(NULLIF(general_badge, '')), '') AS general_badge,
+					COALESCE(string_to_array(MAX(NULLIF(array_to_string(cert_types, ','), '')), ','), '{}'::text[]) AS cert_types,
+					COALESCE(string_to_array(MAX(NULLIF(array_to_string(program_tags, ','), '')), ','), '{}'::text[]) AS program_tags,
+					BOOL_OR(has_prerequisite) AS has_prerequisite,
+					COALESCE(MAX(NULLIF(latest_term, '')), '') AS latest_term,
+					COALESCE(MAX(NULLIF(sub_term, '')), '') AS sub_term,
 					(ARRAY_AGG(source ORDER BY tc_cnt DESC, id ASC))[1] AS source,
 					SUM(tc_cnt)::int AS teacher_count,
+					SUM(gpa_cnt)::int AS gpa_teacher_count,
 					COUNT(*)::int AS variant_count,
 					CASE WHEN SUM(gpa_cnt) > 0 THEN SUM(gpa_sum) / SUM(gpa_cnt) ELSE NULL END AS avg_gpa
 				FROM per_course
 				GROUP BY ckey
-				HAVING SUM(tc_cnt) > 0
+				HAVING SUM(gpa_cnt) > 0
 			)
-			SELECT id, name, code, college, source, teacher_count, variant_count, avg_gpa
+			SELECT id, name, code, old_code, college, credits, weekly_hours, category,
+			       general_group, general_badge, cert_types, program_tags, has_prerequisite,
+			       latest_term, sub_term, source, teacher_count, variant_count, avg_gpa
 			FROM grouped
-			ORDER BY teacher_count DESC, id ASC
+			ORDER BY gpa_teacher_count DESC, teacher_count DESC, id ASC
 			LIMIT $1
 		`, limit)
 	} else {
@@ -631,7 +656,18 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 					COALESCE(NULLIF(c.canonical_key, ''), c.name) AS ckey,
 					COALESCE(NULLIF(c.display_name, ''), c.name) AS dname,
 					c.code,
+					c.old_code,
 					c.college,
+					c.credits,
+					c.weekly_hours,
+					c.category,
+					c.general_group,
+					c.general_badge,
+					COALESCE(c.cert_types, '{}') AS cert_types,
+					COALESCE(c.program_tags, '{}') AS program_tags,
+					c.has_prerequisite,
+					c.latest_term,
+					c.sub_term,
 					c.source,
 					COUNT(tc.id) AS tc_cnt,
 					SUM(CASE WHEN tc.gpa_mean IS NOT NULL THEN tc.gpa_mean ELSE 0 END) AS gpa_sum,
@@ -642,6 +678,10 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 				   OR c.display_name ILIKE $3
 				   OR c.name ILIKE $3
 				   OR c.code ILIKE $3
+				   OR c.old_code ILIKE $3
+				   OR UPPER($4) = ANY(c.all_codes)
+				   OR c.college ILIKE $3
+				   OR c.general_group ILIKE $3
 				   OR similarity(c.display_name, $4) > 0.2
 				GROUP BY c.id
 			),
@@ -651,7 +691,18 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 					(ARRAY_AGG(id ORDER BY tc_cnt DESC, id ASC))[1] AS id,
 					(ARRAY_AGG(dname ORDER BY tc_cnt DESC, id ASC))[1] AS name,
 					COALESCE(MAX(NULLIF(code, '')), '') AS code,
+					COALESCE(MAX(NULLIF(old_code, '')), '') AS old_code,
 					COALESCE(MAX(NULLIF(college, '')), '') AS college,
+					MAX(credits) AS credits,
+					COALESCE(MAX(NULLIF(weekly_hours, '')), '') AS weekly_hours,
+					COALESCE(MAX(NULLIF(category, '')), '') AS category,
+					COALESCE(MAX(NULLIF(general_group, '')), '') AS general_group,
+					COALESCE(MAX(NULLIF(general_badge, '')), '') AS general_badge,
+					COALESCE(string_to_array(MAX(NULLIF(array_to_string(cert_types, ','), '')), ','), '{}'::text[]) AS cert_types,
+					COALESCE(string_to_array(MAX(NULLIF(array_to_string(program_tags, ','), '')), ','), '{}'::text[]) AS program_tags,
+					BOOL_OR(has_prerequisite) AS has_prerequisite,
+					COALESCE(MAX(NULLIF(latest_term, '')), '') AS latest_term,
+					COALESCE(MAX(NULLIF(sub_term, '')), '') AS sub_term,
 					(ARRAY_AGG(source ORDER BY tc_cnt DESC, id ASC))[1] AS source,
 					SUM(tc_cnt)::int AS teacher_count,
 					COUNT(*)::int AS variant_count,
@@ -659,10 +710,13 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 				FROM matched
 				GROUP BY ckey
 			)
-			SELECT id, name, code, college, source, teacher_count, variant_count, avg_gpa
+			SELECT id, name, code, old_code, college, credits, weekly_hours, category,
+			       general_group, general_badge, cert_types, program_tags, has_prerequisite,
+			       latest_term, sub_term, source, teacher_count, variant_count, avg_gpa
 			FROM grouped
 			ORDER BY
 				CASE
+					WHEN UPPER(code) = UPPER($4) OR UPPER(old_code) = UPPER($4) THEN 0
 					WHEN $1 <> '' AND ckey = $1 THEN 0
 					WHEN $1 <> '' AND ckey LIKE $1 || '%' THEN 1
 					WHEN name ILIKE $4 || '%' THEN 2
@@ -681,8 +735,19 @@ func (s *Store) SearchCourses(ctx context.Context, q string, limit int) ([]Cours
 	out := make([]CourseHit, 0)
 	for rows.Next() {
 		var h CourseHit
-		if err := rows.Scan(&h.ID, &h.Name, &h.Code, &h.College, &h.Source, &h.TeacherCount, &h.VariantCount, &h.AvgGPA); err != nil {
+		if err := rows.Scan(
+			&h.ID, &h.Name, &h.Code, &h.OldCode, &h.College, &h.Credits, &h.WeeklyHours,
+			&h.Category, &h.GeneralGroup, &h.GeneralBadge, &h.CertTypes, &h.ProgramTags,
+			&h.HasPrerequisite, &h.LatestTerm, &h.SubTerm,
+			&h.Source, &h.TeacherCount, &h.VariantCount, &h.AvgGPA,
+		); err != nil {
 			return nil, err
+		}
+		if len(h.CertTypes) == 0 {
+			h.CertTypes = nil
+		}
+		if len(h.ProgramTags) == 0 {
+			h.ProgramTags = nil
 		}
 		if h.VariantCount <= 1 {
 			h.VariantCount = 0
@@ -749,20 +814,33 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 	// timed-out/partial detail is never cached as if it were complete.
 	courses := make([]CourseGPA, 0)
 	cRows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(NULLIF(c.display_name, ''), tc.course_name), tc.gpa_text, tc.gpa_mean, tc.gpa_std, tc.sample_count_text, tc.sample_count, tc.source
+		SELECT
+			COALESCE(NULLIF(c.display_name, ''), tc.course_name),
+			COALESCE(c.code, ''),
+			COALESCE(c.college, ''),
+			c.credits,
+			COALESCE(c.category, ''),
+			COALESCE(c.cert_types, '{}'),
+			tc.gpa_text, tc.gpa_mean, tc.gpa_std, tc.sample_count_text, tc.sample_count, tc.source
 		FROM teacher_courses tc
 		LEFT JOIN courses c ON c.id = tc.course_id
 		WHERE tc.teacher_tid = $1 OR (tc.teacher_tid IS NULL AND tc.teacher_name = $2)
-		ORDER BY tc.sample_count DESC, tc.gpa_mean DESC NULLS LAST, tc.course_name ASC
+		ORDER BY (tc.gpa_mean IS NOT NULL) DESC, tc.sample_count DESC, tc.gpa_mean DESC NULLS LAST, tc.course_name ASC
 	`, tid, rawName)
 	if err != nil {
 		return nil, err
 	}
 	for cRows.Next() {
 		var cg CourseGPA
-		if err := cRows.Scan(&cg.Name, &cg.GPA, &cg.GPAMean, &cg.GPAStd, &cg.Count, &cg.SampleCount, &cg.Source); err != nil {
+		if err := cRows.Scan(
+			&cg.Name, &cg.Code, &cg.College, &cg.Credits, &cg.Category, &cg.CertTypes,
+			&cg.GPA, &cg.GPAMean, &cg.GPAStd, &cg.Count, &cg.SampleCount, &cg.Source,
+		); err != nil {
 			cRows.Close()
 			return nil, err
+		}
+		if len(cg.CertTypes) == 0 {
+			cg.CertTypes = nil
 		}
 		courses = append(courses, cg)
 	}
@@ -824,6 +902,37 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		return nil, err
 	}
 
+	// Load teacher's official ZJU teaching sections (latest term + full term list)
+	secTerms, totalSecs, secs, _ := s.loadTeacherSectionSummary(ctx, tid, "", 60)
+
+	// Attach recent-term tags (current academic year) to teacher's courses so UI highlights active offerings
+	if len(courses) > 0 && len(secTerms) > 0 {
+		recentMap := make(map[string][]string)
+		rRows, rErr := s.pool.Query(ctx, `
+			SELECT DISTINCT canonical_key, term_label, term
+			FROM course_sections
+			WHERE $1 = ANY(teacher_tids) AND term >= '2026-2027-1'
+			ORDER BY term DESC
+		`, tid)
+		if rErr == nil {
+			for rRows.Next() {
+				var ck, tl, tCode string
+				if err := rRows.Scan(&ck, &tl, &tCode); err == nil && ck != "" && tl != "" {
+					recentMap[ck] = append(recentMap[ck], tl)
+				}
+			}
+			rRows.Close()
+		}
+		if len(recentMap) > 0 {
+			for i := range courses {
+				ck := normalize.CourseCanonicalKey(courses[i].Name)
+				if terms, ok := recentMap[ck]; ok {
+					courses[i].RecentTerms = terms
+				}
+			}
+		}
+	}
+
 	// Viewer's own rating if present
 	var vr *ViewerRating
 	if viewerHash != "" {
@@ -853,6 +962,9 @@ func (s *Store) GetTeacherDetail(ctx context.Context, tid int64, viewerHash stri
 		DetailSynced:    detailSynced,
 		CommentsSynced:  commentsSynced,
 		Courses:         courses,
+		SectionTerms:    secTerms,
+		TotalSections:   totalSecs,
+		Sections:        secs,
 		Breakdown: TeacherBreakdown{
 			UpstreamScore:        upScore,
 			UpstreamRatingCount:  upCount,
@@ -1014,13 +1126,25 @@ func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseD
 	displayTitle := normalize.CourseDisplayName(courseName)
 	detail := CourseDetail{Course: displayTitle, Rows: make([]CourseTeacherRow, 0)}
 
-	// Find all raw course records that belong to the same canonical course.
+	// Find all raw course records that belong to the same canonical course (or match a course code).
 	cRows, err := s.pool.Query(ctx, `
-		SELECT c.id, c.name, COALESCE(NULLIF(c.display_name, ''), c.name), c.gpa_synced,
+		SELECT c.id, c.name, COALESCE(NULLIF(c.display_name, ''), c.name), c.canonical_key,
+			c.english_name, c.code, c.old_code, COALESCE(c.all_codes, '{}'), c.college,
+			c.credits, c.weekly_hours, c.total_hours, c.course_type,
+			c.category, c.general_group, c.general_badge,
+			COALESCE(c.cert_types, '{}'), COALESCE(c.program_tags, '{}'),
+			c.has_prerequisite, c.prerequisites, c.allow_exempt, c.allow_makeup,
+			c.recommended_grade, c.textbooks, c.status,
+			COALESCE(c.terms_offered, '{}'), c.first_term, c.latest_term, c.sub_term,
+			c.gpa_synced,
 			(SELECT COUNT(*) FROM teacher_courses tc WHERE tc.course_id = c.id) AS tc_cnt
 		FROM courses c
-		WHERE ($1 <> '' AND c.canonical_key = $1) OR c.name = $2
-		ORDER BY tc_cnt DESC, c.id ASC
+		WHERE ($1 <> '' AND c.canonical_key = $1)
+		   OR c.name = $2
+		   OR UPPER(c.code) = UPPER($2)
+		   OR UPPER(c.old_code) = UPPER($2)
+		   OR UPPER($2) = ANY(c.all_codes)
+		ORDER BY tc_cnt DESC, (c.code <> '') DESC, c.id ASC
 	`, ck, courseName)
 	if err != nil {
 		return detail, false, err
@@ -1028,17 +1152,133 @@ func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseD
 	var ids []int64
 	var variants []string
 	var synced bool
+	var resolvedCK string
 	for cRows.Next() {
-		var id int64
-		var rawName, dName string
-		var gSync bool
-		var tcCnt int64
-		if sErr := cRows.Scan(&id, &rawName, &dName, &gSync, &tcCnt); sErr != nil {
+		var (
+			id              int64
+			rawName, dName  string
+			rowCK           string
+			englishName     string
+			code, oldCode   string
+			allCodes        []string
+			college         string
+			credits         *float64
+			weeklyHours     string
+			totalHours      string
+			courseType      string
+			category        string
+			generalGroup    string
+			generalBadge    string
+			certTypes       []string
+			programTags     []string
+			hasPrerequisite *bool
+			prerequisites   string
+			allowExempt     string
+			allowMakeup     string
+			recGrade        string
+			textbooks       string
+			status          string
+			termsOffered    []string
+			firstTerm       string
+			latestTerm      string
+			subTerm         string
+			gSync           bool
+			tcCnt           int64
+		)
+		if sErr := cRows.Scan(
+			&id, &rawName, &dName, &rowCK,
+			&englishName, &code, &oldCode, &allCodes, &college,
+			&credits, &weeklyHours, &totalHours, &courseType,
+			&category, &generalGroup, &generalBadge,
+			&certTypes, &programTags,
+			&hasPrerequisite, &prerequisites, &allowExempt, &allowMakeup,
+			&recGrade, &textbooks, &status,
+			&termsOffered, &firstTerm, &latestTerm, &subTerm,
+			&gSync, &tcCnt,
+		); sErr != nil {
 			cRows.Close()
 			return detail, false, sErr
 		}
 		if len(ids) == 0 && dName != "" {
 			detail.Course = dName
+		}
+		if resolvedCK == "" && rowCK != "" {
+			resolvedCK = rowCK
+		}
+		if detail.EnglishName == "" && englishName != "" {
+			detail.EnglishName = englishName
+		}
+		if detail.Code == "" && code != "" {
+			detail.Code = code
+		}
+		if detail.OldCode == "" && oldCode != "" {
+			detail.OldCode = oldCode
+		}
+		if len(detail.Codes) == 0 && len(allCodes) > 0 {
+			detail.Codes = allCodes
+		}
+		if detail.College == "" && college != "" {
+			detail.College = college
+		}
+		if detail.Credits == nil && credits != nil {
+			detail.Credits = credits
+		}
+		if detail.WeeklyHours == "" && weeklyHours != "" {
+			detail.WeeklyHours = weeklyHours
+		}
+		if detail.TotalHours == "" && totalHours != "" {
+			detail.TotalHours = totalHours
+		}
+		if detail.CourseType == "" && courseType != "" {
+			detail.CourseType = courseType
+		}
+		if detail.Category == "" && category != "" {
+			detail.Category = category
+		}
+		if detail.GeneralGroup == "" && generalGroup != "" {
+			detail.GeneralGroup = generalGroup
+		}
+		if detail.GeneralBadge == "" && generalBadge != "" {
+			detail.GeneralBadge = generalBadge
+		}
+		if len(detail.CertTypes) == 0 && len(certTypes) > 0 {
+			detail.CertTypes = certTypes
+		}
+		if len(detail.ProgramTags) == 0 && len(programTags) > 0 {
+			detail.ProgramTags = programTags
+		}
+		if detail.HasPrerequisite == nil && hasPrerequisite != nil {
+			detail.HasPrerequisite = hasPrerequisite
+		}
+		if detail.Prerequisites == "" && prerequisites != "" {
+			detail.Prerequisites = prerequisites
+		}
+		if detail.AllowExempt == "" && allowExempt != "" {
+			detail.AllowExempt = allowExempt
+		}
+		if detail.AllowMakeup == "" && allowMakeup != "" {
+			detail.AllowMakeup = allowMakeup
+		}
+		if detail.RecommendedGrade == "" && recGrade != "" {
+			detail.RecommendedGrade = recGrade
+		}
+		if detail.Textbooks == "" && textbooks != "" {
+			detail.Textbooks = textbooks
+		}
+		if detail.Status == "" && status != "" {
+			detail.Status = status
+		}
+		if len(detail.TermsOffered) == 0 && len(termsOffered) > 0 {
+			detail.TermsOffered = termsOffered
+		}
+		if detail.FirstTerm == "" && firstTerm != "" {
+			detail.FirstTerm = firstTerm
+		}
+		if detail.LatestTerm == "" && latestTerm != "" {
+			detail.LatestTerm = latestTerm
+		}
+		if detail.SubTerm == "" && subTerm != "" {
+			detail.SubTerm = subTerm
 		}
 		ids = append(ids, id)
 		variants = append(variants, rawName)
@@ -1055,6 +1295,50 @@ func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseD
 	}
 	if len(variants) > 1 {
 		detail.Variants = variants
+	}
+
+	// Fetch all official per-code catalog offerings & latest-term teaching sections for this canonical course.
+	lookupCK := resolvedCK
+	if lookupCK == "" {
+		lookupCK = ck
+	}
+	if lookupCK != "" {
+		oRows, oErr := s.pool.Query(ctx, `
+			SELECT term, term_label, code, old_code, display_code,
+			       COALESCE(NULLIF(display_name, ''), name),
+			       credits, weekly_hours, college, category,
+			       general_group, general_badge,
+			       COALESCE(cert_types, '{}'), COALESCE(program_tags, '{}'),
+			       has_prerequisite, sub_term
+			FROM course_catalog
+			WHERE canonical_key = $1
+			ORDER BY term DESC, (code = $2) DESC, code ASC
+		`, lookupCK, detail.Code)
+		if oErr == nil {
+			for oRows.Next() {
+				var o CourseCatalogEntry
+				if sErr := oRows.Scan(
+					&o.Term, &o.TermLabel, &o.Code, &o.OldCode, &o.DisplayCode,
+					&o.Name, &o.Credits, &o.WeeklyHours, &o.College, &o.Category,
+					&o.GeneralGroup, &o.GeneralBadge, &o.CertTypes, &o.ProgramTags,
+					&o.HasPrerequisite, &o.SubTerm,
+				); sErr == nil {
+					if len(o.CertTypes) == 0 {
+						o.CertTypes = nil
+					}
+					if len(o.ProgramTags) == 0 {
+						o.ProgramTags = nil
+					}
+					detail.Offerings = append(detail.Offerings, o)
+				}
+			}
+			oRows.Close()
+		}
+		if sTerms, sTotal, secs, sErr := s.loadCourseSectionSummary(ctx, lookupCK, "", 120); sErr == nil && sTotal > 0 {
+			detail.SectionTerms = sTerms
+			detail.TotalSections = sTotal
+			detail.Sections = secs
+		}
 	}
 
 	rows, err := s.pool.Query(ctx, `
@@ -1127,6 +1411,59 @@ func (s *Store) GetCourseDetail(ctx context.Context, courseName string) (CourseD
 			}
 		}
 	}
+
+	// Attach current-year (2026-2027) teaching term badges to each teacher row so students immediately
+	// see which teachers are actually offering the course this/next semester.
+	if lookupCK != "" && len(out) > 0 {
+		rtByTID := make(map[string][]string)
+		rtByName := make(map[string][]string)
+		rRows, rErr := s.pool.Query(ctx, `
+			SELECT DISTINCT term_label, term, COALESCE(teacher_tids, '{}'), COALESCE(teacher_names, '{}')
+			FROM course_sections
+			WHERE canonical_key = $1 AND term >= '2026-2027-1'
+			ORDER BY term DESC
+		`, lookupCK)
+		if rErr == nil {
+			appendUniq := func(m map[string][]string, k, v string) {
+				for _, x := range m[k] {
+					if x == v {
+						return
+					}
+				}
+				m[k] = append(m[k], v)
+			}
+			for rRows.Next() {
+				var tl, tCode string
+				var tids []int64
+				var tnames []string
+				if err := rRows.Scan(&tl, &tCode, &tids, &tnames); err == nil && tl != "" {
+					for _, id := range tids {
+						appendUniq(rtByTID, strconv.FormatInt(id, 10), tl)
+					}
+					for _, tn := range tnames {
+						if mk := normalize.TeacherMatchKey(tn); mk != "" {
+							appendUniq(rtByName, mk, tl)
+						}
+					}
+				}
+			}
+			rRows.Close()
+		}
+		for i := range out {
+			if out[i].TID != "" {
+				if terms := rtByTID[out[i].TID]; len(terms) > 0 {
+					out[i].RecentTerms = terms
+					continue
+				}
+			}
+			if mk := normalize.TeacherMatchKey(out[i].TeacherName); mk != "" {
+				if terms := rtByName[mk]; len(terms) > 0 {
+					out[i].RecentTerms = terms
+				}
+			}
+		}
+	}
+
 	detail.Rows = out
 	return detail, synced, nil
 }

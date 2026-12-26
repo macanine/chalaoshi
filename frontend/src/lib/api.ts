@@ -7,6 +7,7 @@ import type {
   CourseListResult,
   DiscoverResult,
   RecentQueries,
+  SectionsPage,
   SiteConfig,
   SuggestResult,
   TeacherBreakdown,
@@ -163,6 +164,9 @@ export function normalizeTeacher(t: TeacherDetail): TeacherDetail {
     ratingCount: t.ratingCount ?? 0,
     commentCount: t.commentCount ?? 0,
     courses: arr(t.courses),
+    sectionTerms: arr(t.sectionTerms),
+    totalSections: t.totalSections ?? 0,
+    sections: arr(t.sections),
     scoreDistribution: arr(t.scoreDistribution),
     topTags: arr(t.topTags),
     breakdown: { ...EMPTY_BREAKDOWN, ...(t.breakdown ?? {}) },
@@ -202,11 +206,32 @@ function normalizeSuggest(s: SuggestResult): SuggestResult {
 }
 
 export function normalizeCourseList(l: CourseListResult): CourseListResult {
-  return { query: l.query ?? '', courses: arr(l.courses) };
+  const courses = arr(l.courses);
+  return {
+    query: l.query ?? '',
+    courses,
+    total: typeof l.total === 'number' ? l.total : courses.length,
+    hasMore: Boolean(l.hasMore),
+    limit: l.limit,
+    offset: l.offset,
+  };
 }
 
 export function normalizeCourseDetail(d: CourseDetailResult): CourseDetailResult {
-  return { ...d, course: d.course ?? '', variants: arr(d.variants), rows: arr(d.rows) };
+  return {
+    ...d,
+    course: d.course ?? '',
+    codes: arr(d.codes),
+    certTypes: arr(d.certTypes),
+    programTags: arr(d.programTags),
+    termsOffered: arr(d.termsOffered),
+    offerings: arr(d.offerings),
+    sectionTerms: arr(d.sectionTerms),
+    totalSections: d.totalSections ?? 0,
+    sections: arr(d.sections),
+    variants: arr(d.variants),
+    rows: arr(d.rows),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -333,10 +358,71 @@ export const api = {
     );
   },
 
+  listCoursesFiltered: async (
+    params: {
+      q?: string;
+      category?: string;
+      group?: string;
+      badge?: string;
+      cert?: string;
+      tag?: string;
+      college?: string;
+      hasGpa?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+    opts?: ReadOptions
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set('q', params.q);
+    if (params.category) sp.set('category', params.category);
+    if (params.group) sp.set('group', params.group);
+    if (params.badge) sp.set('badge', params.badge);
+    if (params.cert) sp.set('cert', params.cert);
+    if (params.tag) sp.set('tag', params.tag);
+    if (params.college) sp.set('college', params.college);
+    if (params.hasGpa) sp.set('hasGpa', '1');
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.offset) sp.set('offset', String(params.offset));
+    return normalizeCourseList(
+      await request<CourseListResult>(`/api/v2/courses?${sp.toString()}`, { signal: opts?.signal })
+    );
+  },
+
   getCourseDetail: async (name: string, opts?: ReadOptions) =>
     normalizeCourseDetail(
       await request<CourseDetailResult>(`/api/v2/courses/${encodeURIComponent(name)}`, { signal: opts?.signal })
     ),
+
+  getCourseSections: async (name: string, term = '', opts?: ReadOptions): Promise<SectionsPage> => {
+    const sp = new URLSearchParams();
+    if (term) sp.set('term', term);
+    const res = await request<SectionsPage>(
+      `/api/v2/courses/${encodeURIComponent(name)}/sections${sp.toString() ? `?${sp.toString()}` : ''}`,
+      { signal: opts?.signal }
+    );
+    return {
+      term: res.term ?? term,
+      terms: arr(res.terms),
+      total: res.total ?? 0,
+      sections: arr(res.sections),
+    };
+  },
+
+  getTeacherSections: async (tid: string, term = '', opts?: ReadOptions): Promise<SectionsPage> => {
+    const sp = new URLSearchParams();
+    if (term) sp.set('term', term);
+    const res = await request<SectionsPage>(
+      `/api/v2/teachers/${encodeURIComponent(tid)}/sections${sp.toString() ? `?${sp.toString()}` : ''}`,
+      { signal: opts?.signal }
+    );
+    return {
+      term: res.term ?? term,
+      terms: arr(res.terms),
+      total: res.total ?? 0,
+      sections: arr(res.sections),
+    };
+  },
 
   // --- Encrypted Internal Write Operations ---
 

@@ -14,6 +14,12 @@ export interface TeacherHit {
 
 export interface CourseGPA {
   name: string;
+  code?: string;
+  college?: string;
+  credits?: number | null;
+  category?: string;
+  certTypes?: string[];
+  recentTerms?: string[];
   gpa: string;
   count: string;
   gpaMean?: number | null;
@@ -49,6 +55,40 @@ export interface TeacherBreakdown {
   localCommentCount: number;
 }
 
+export interface SectionTermOption {
+  term: string;
+  termLabel: string;
+  count: number;
+}
+
+export interface CourseSection {
+  xkkh: string;
+  term: string;
+  termLabel: string;
+  subTerm?: string;
+  courseCode?: string;
+  courseName?: string;
+  teacherNames: string[];
+  teacherTids?: string[];
+  college?: string;
+  credits?: number | null;
+  weeklyHours?: string;
+  schedule?: string;
+  location?: string;
+  campus?: string;
+  examTime?: string;
+  midtermTime?: string;
+  enrolled?: number;
+  majorTarget?: string;
+}
+
+export interface SectionsPage {
+  term: string;
+  terms: SectionTermOption[];
+  total: number;
+  sections: CourseSection[];
+}
+
 export interface TeacherDetail {
   tid: string;
   name: string;
@@ -60,7 +100,7 @@ export interface TeacherDetail {
   office: string;
   researchAreas: string;
   bio: string;
-  source: 'upstream' | 'local';
+  source: 'upstream' | 'local' | 'catalog';
   score: string;
   scoreNum: number | null;
   ratingCount: number;
@@ -72,6 +112,9 @@ export interface TeacherDetail {
   detailSynced: boolean;
   commentsSynced: boolean;
   courses: CourseGPA[];
+  sectionTerms?: SectionTermOption[];
+  totalSections?: number;
+  sections?: CourseSection[];
   breakdown: TeacherBreakdown;
   scoreDistribution: ScoreBucket[];
   topTags: TagCount[];
@@ -101,12 +144,46 @@ export interface CommentPage {
   comments: CommentItem[];
 }
 
+export interface CourseCatalogEntry {
+  term: string;
+  termLabel: string;
+  code: string;
+  oldCode?: string;
+  displayCode?: string;
+  name: string;
+  credits?: number | null;
+  weeklyHours?: string;
+  college?: string;
+  category?: string;
+  generalGroup?: string;
+  generalBadge?: string;
+  certTypes?: string[];
+  programTags?: string[];
+  hasPrerequisite?: boolean;
+  subTerm?: string;
+}
+
 export interface CourseHit {
   id: number;
   name: string;
+  englishName?: string;
   code?: string;
+  oldCode?: string;
+  codes?: string[];
   college?: string;
+  credits?: number | null;
+  weeklyHours?: string;
+  category?: string;
+  generalGroup?: string;
+  generalBadge?: string;
+  certTypes?: string[];
+  programTags?: string[];
+  hasPrerequisite?: boolean | null;
+  status?: string;
+  latestTerm?: string;
+  subTerm?: string;
   teacherCount: number;
+  gpaTeacherCount?: number;
   variantCount?: number;
   avgGpa?: number | null;
   source: string;
@@ -125,12 +202,42 @@ export interface CourseTeacherRow {
   gpaStd?: number | null;
   count: string;
   sampleCount: number;
+  recentTerms?: string[];
   variant?: string;
   source: string;
 }
 
 export interface CourseDetailResult {
   course: string;
+  englishName?: string;
+  code?: string;
+  oldCode?: string;
+  codes?: string[];
+  college?: string;
+  credits?: number | null;
+  weeklyHours?: string;
+  totalHours?: string;
+  courseType?: string;
+  category?: string;
+  generalGroup?: string;
+  generalBadge?: string;
+  certTypes?: string[];
+  programTags?: string[];
+  hasPrerequisite?: boolean | null;
+  prerequisites?: string;
+  allowExempt?: string;
+  allowMakeup?: string;
+  recommendedGrade?: string;
+  textbooks?: string;
+  status?: string;
+  termsOffered?: string[];
+  firstTerm?: string;
+  latestTerm?: string;
+  subTerm?: string;
+  offerings?: CourseCatalogEntry[];
+  sectionTerms?: SectionTermOption[];
+  totalSections?: number;
+  sections?: CourseSection[];
   variants?: string[];
   rows: CourseTeacherRow[];
 }
@@ -147,6 +254,10 @@ export interface TeacherListResult {
 export interface CourseListResult {
   query: string;
   courses: CourseHit[];
+  total?: number;
+  hasMore?: boolean;
+  limit?: number;
+  offset?: number;
 }
 
 export interface CollegeStat {

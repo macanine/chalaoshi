@@ -33,6 +33,7 @@ import { ErrorState } from '../components/StateViews';
 import AddEntityModal from '../components/AddEntityModal';
 import CustomSelect from '../components/CustomSelect';
 import ScorePicker, { scoreLabel } from '../components/ScorePicker';
+import SectionList, { formatShortRecentBadge, isActiveTerm } from '../components/SectionList';
 import HighlightText from '../components/HighlightText';
 
 const KEYWORD_FILTERS = ['给分', '点名', '作业', '考试', '捞', '水'];
@@ -651,6 +652,17 @@ export default function TeacherDetailPage() {
   const maxG = gpaVals.length ? Math.max(...gpaVals) : 0;
   const rangeG = maxG - minG;
 
+  // Prioritize courses with GPA or offered in the current/next term; fold older no-GPA courses quietly.
+  const primaryCourses = teacher.courses.filter(
+    (c) => gpaNum(c.gpa) >= 0 || (c.recentTerms && c.recentTerms.length > 0)
+  );
+  const olderCatalogCourses = teacher.courses.filter(
+    (c) => gpaNum(c.gpa) < 0 && (!c.recentTerms || c.recentTerms.length === 0)
+  );
+  const displaySidebarCourses = primaryCourses.length > 0 ? primaryCourses : teacher.courses;
+  const hiddenOlderCourses = primaryCourses.length > 0 ? olderCatalogCourses : [];
+  const activeSectionTerms = (teacher.sectionTerms ?? []).filter((t) => isActiveTerm(t.term));
+
   const totalComments = commentsData?.total ?? teacher.commentCount;
   const filtered = sourceFilter !== 'all' || Boolean(keyword || courseFilter || tagFilter);
   const totalPages = Math.max(1, Math.ceil(totalComments / PAGE_SIZE));
@@ -730,9 +742,9 @@ export default function TeacherDetailPage() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <h1>{teacher.name}</h1>
                     {teacher.title && <span className="badge badge-neutral">{teacher.title}</span>}
-                    {teacher.source === 'local' && (
+                    {(teacher.source === 'local' || teacher.source === 'catalog') && (
                       <span className="badge badge-warm">
-                        <Sparkles size={10} /> 新收录
+                        <Sparkles size={10} /> {teacher.source === 'catalog' ? '教务收录' : '新收录'}
                       </span>
                     )}
                   </div>
@@ -770,7 +782,7 @@ export default function TeacherDetailPage() {
                   aria-pressed={effectiveSection === 'courses'}
                   onClick={() => setSection('courses')}
                 >
-                  课程绩点 {teacher.courses.length}
+                  课程绩点 {displaySidebarCourses.length}
                 </button>
                 <button
                   type="button"
@@ -967,7 +979,7 @@ export default function TeacherDetailPage() {
                 <h2 className="section-title" style={{ fontSize: 13.5 }}>
                   所授课程与绩点
                   <span className="tabular" style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-muted)' }}>
-                    {teacher.courses.length}
+                    {displaySidebarCourses.length}
                   </span>
                 </h2>
                 <button
@@ -989,13 +1001,14 @@ export default function TeacherDetailPage() {
               ) : (
                 <>
                   <div className="sidebar-course-list" data-expanded={showCourses}>
-                    {teacher.courses.map((c, idx) => {
+                    {displaySidebarCourses.map((c, idx) => {
                       const gVal = gpaNum(c.gpa);
                       const col =
                         rangeG > 0 && gVal >= 0
                           ? scaleColor((gVal - minG) / rangeG, dark)
                           : gpaColor(c.gpa, dark);
                       const { main: gMain, std: gStd } = splitGpaDisplay(c.gpa);
+                      const recentLabel = formatShortRecentBadge(c.recentTerms);
                       return (
                         <Link
                           key={`${c.name}-${idx}`}
@@ -1003,29 +1016,71 @@ export default function TeacherDetailPage() {
                           className="sidebar-course-row"
                         >
                           <div className="sidebar-course-left">
-                            <span className="sidebar-course-name">{c.name}</span>
-                            {c.count && <span className="sidebar-course-count tabular">{c.count} 人</span>}
+                            <div className="sidebar-course-name-row">
+                              <span className="sidebar-course-name">{c.name}</span>
+                              {recentLabel && <span className="recent-term-pill">{recentLabel}</span>}
+                            </div>
+                            {(c.count || c.credits != null) && (
+                              <span className="sidebar-course-count tabular">
+                                {[c.count ? `${c.count} 人` : '', c.credits != null ? `${c.credits.toFixed(1)} 学分` : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            )}
                           </div>
                           <div className="sidebar-course-right">
-                            <span className="sidebar-course-gpa tabular" style={{ color: col }}>
-                              {gMain}
-                            </span>
-                            {gStd && <span className="sidebar-course-std tabular">{gStd}</span>}
+                            {gMain === 'N/A' ? (
+                              <span className="sidebar-course-std">暂无绩点</span>
+                            ) : (
+                              <>
+                                <span className="sidebar-course-gpa tabular" style={{ color: col }}>
+                                  {gMain}
+                                </span>
+                                {gStd && <span className="sidebar-course-std tabular">{gStd}</span>}
+                              </>
+                            )}
                           </div>
                         </Link>
                       );
                     })}
                   </div>
 
+                  {hiddenOlderCourses.length > 0 && (
+                    <details className="sidebar-older-courses">
+                      <summary className="sidebar-older-summary">
+                        更早授课记录（{hiddenOlderCourses.length} 门）
+                      </summary>
+                      <div className="sidebar-course-list" data-expanded={true}>
+                        {hiddenOlderCourses.map((c, idx) => (
+                          <Link
+                            key={`old-${c.name}-${idx}`}
+                            to={`/course/${encodeURIComponent(c.name)}`}
+                            className="sidebar-course-row"
+                          >
+                            <div className="sidebar-course-left">
+                              <span className="sidebar-course-name">{c.name}</span>
+                              {c.credits != null && (
+                                <span className="sidebar-course-count tabular">{c.credits.toFixed(1)} 学分</span>
+                              )}
+                            </div>
+                            <div className="sidebar-course-right">
+                              <span className="sidebar-course-std">历史</span>
+                            </div>
+                          </Link>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+
                   <div className="teacher-courses-mobile-foot">
-                    {teacher.courses.length > 3 ? (
+                    {displaySidebarCourses.length > 3 ? (
                       <button
                         type="button"
                         className="course-expansion"
                         aria-expanded={showCourses}
                         onClick={() => setShowCourses((v) => !v)}
                       >
-                        {showCourses ? '收起课程' : `展开全部 ${teacher.courses.length} 门`}
+                        {showCourses ? '收起课程' : `展开全部 ${displaySidebarCourses.length} 门`}
                         <ChevronDown size={12} />
                       </button>
                     ) : (
@@ -1045,8 +1100,46 @@ export default function TeacherDetailPage() {
           </div>
         </aside>
 
-        {/* RIGHT MAIN COLUMN — Reviews flush with top of sidebar */}
+        {/* RIGHT MAIN COLUMN — Current/upcoming teaching schedules & reviews */}
         <div className="detail-main">
+          {teacher.sectionTerms && teacher.sectionTerms.length > 0 && (
+            activeSectionTerms.length > 0 ? (
+              <section className="panel teacher-schedule-panel">
+                <SectionList
+                  mode="teacher"
+                  entityKey={teacher.tid}
+                  terms={teacher.sectionTerms}
+                  initialSections={teacher.sections ?? []}
+                  title="近期开课"
+                />
+              </section>
+            ) : (
+              <section className="panel teacher-schedule-panel is-muted">
+                <details>
+                  <summary className="teacher-schedule-summary">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                      <h2 className="section-title" style={{ fontSize: 14.5, color: 'var(--ink-secondary)' }}>
+                        历史开课记录
+                      </h2>
+                      <span style={{ fontSize: 12, color: 'var(--ink-muted)' }} className="tabular">
+                        本学年未开课 · 最近 {teacher.sectionTerms[0].termLabel}
+                      </span>
+                    </div>
+                    <ChevronDown size={15} className="teacher-schedule-chevron" />
+                  </summary>
+                  <div style={{ marginTop: 12 }}>
+                    <SectionList
+                      mode="teacher"
+                      entityKey={teacher.tid}
+                      terms={teacher.sectionTerms}
+                      initialSections={teacher.sections ?? []}
+                    />
+                  </div>
+                </details>
+              </section>
+            )
+          )}
+
           <section className="panel" ref={panelRef}>
             <div className="section-header">
               <h2 className="section-title">

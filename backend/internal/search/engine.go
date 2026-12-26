@@ -42,19 +42,27 @@ type indexedTeacher struct {
 }
 
 type indexedCourse struct {
-	hit            store.CourseHit
-	canonicalKey   string
-	nameLower      string
-	searchKey      string
-	searchRunes    []rune
-	codeLower      string
-	collegeLower   string
-	pinyin         PinyinInfo
-	aliases        []string
-	rawNamesLower  []string
-	totalSamples   int
-	excludeFromHot bool
-	qualityBonus   float64
+	hit               store.CourseHit
+	canonicalKey      string
+	nameLower         string
+	englishLower      string
+	searchKey         string
+	searchRunes       []rune
+	codeLower         string
+	codesLower        []string
+	collegeLower      string
+	categoryLower     string
+	generalGroupLower string
+	generalBadgeLower string
+	certTypesLower    []string
+	programTagsLower  []string
+	pinyin            PinyinInfo
+	aliases           []string
+	rawNamesLower     []string
+	totalSamples      int
+	gpaTeacherCount   int
+	excludeFromHot    bool
+	qualityBonus      float64
 }
 
 type indexedCollege struct {
@@ -240,20 +248,34 @@ func BuildSnapshot(data *store.SearchSnapshotData) *Snapshot {
 
 	// 2. Group courses by canonical_key (matching store.SearchCourses semantics).
 	type courseGroup struct {
-		ckey         string
-		bestID       int64
-		bestName     string
-		bestSource   string
-		bestTCCnt    int
-		code         string
-		college      string
-		teacherCount int
-		variantCount int
-		gpaSum       float64
-		gpaCnt       int
-		totalSamples int
-		rawNames     []string
-		rawCourseIDs []int64
+		ckey            string
+		bestID          int64
+		bestName        string
+		englishName     string
+		bestSource      string
+		bestTCCnt       int
+		code            string
+		oldCode         string
+		allCodes        []string
+		college         string
+		credits         *float64
+		weeklyHours     string
+		category        string
+		generalGroup    string
+		generalBadge    string
+		certTypes       []string
+		programTags     []string
+		hasPrerequisite *bool
+		status          string
+		latestTerm      string
+		subTerm         string
+		teacherCount    int
+		variantCount    int
+		gpaSum          float64
+		gpaCnt          int
+		totalSamples    int
+		rawNames        []string
+		rawCourseIDs    []int64
 	}
 	groupsByKey := make(map[string]*courseGroup, len(data.Courses))
 	groupOrder := make([]*courseGroup, 0, len(data.Courses))
@@ -282,13 +304,24 @@ func BuildSnapshot(data *store.SearchSnapshotData) *Snapshot {
 		g := groupsByKey[ckey]
 		if g == nil {
 			g = &courseGroup{
-				ckey:       ckey,
-				bestID:     c.ID,
-				bestName:   dname,
-				bestSource: c.Source,
-				bestTCCnt:  tcCnt,
-				code:       c.Code,
-				college:    c.College,
+				ckey:            ckey,
+				bestID:          c.ID,
+				bestName:        dname,
+				englishName:     c.EnglishName,
+				bestSource:      c.Source,
+				bestTCCnt:       tcCnt,
+				code:            c.Code,
+				oldCode:         c.OldCode,
+				college:         c.College,
+				credits:         c.Credits,
+				weeklyHours:     c.WeeklyHours,
+				category:        c.Category,
+				generalGroup:    c.GeneralGroup,
+				generalBadge:    c.GeneralBadge,
+				hasPrerequisite: c.HasPrerequisite,
+				status:          c.Status,
+				latestTerm:      c.LatestTerm,
+				subTerm:         c.SubTerm,
 			}
 			groupsByKey[ckey] = g
 			groupOrder = append(groupOrder, g)
@@ -299,12 +332,60 @@ func BuildSnapshot(data *store.SearchSnapshotData) *Snapshot {
 				g.bestSource = c.Source
 				g.bestTCCnt = tcCnt
 			}
+			if g.englishName == "" && c.EnglishName != "" {
+				g.englishName = c.EnglishName
+			}
 			if g.code == "" && c.Code != "" {
 				g.code = c.Code
+			}
+			if g.oldCode == "" && c.OldCode != "" {
+				g.oldCode = c.OldCode
 			}
 			if g.college == "" && c.College != "" {
 				g.college = c.College
 			}
+			if g.credits == nil && c.Credits != nil {
+				g.credits = c.Credits
+			}
+			if g.weeklyHours == "" && c.WeeklyHours != "" {
+				g.weeklyHours = c.WeeklyHours
+			}
+			if g.category == "" && c.Category != "" {
+				g.category = c.Category
+			}
+			if g.generalGroup == "" && c.GeneralGroup != "" {
+				g.generalGroup = c.GeneralGroup
+			}
+			if g.generalBadge == "" && c.GeneralBadge != "" {
+				g.generalBadge = c.GeneralBadge
+			}
+			if g.hasPrerequisite == nil && c.HasPrerequisite != nil {
+				g.hasPrerequisite = c.HasPrerequisite
+			}
+			if g.status == "" && c.Status != "" {
+				g.status = c.Status
+			}
+			if g.latestTerm == "" && c.LatestTerm != "" {
+				g.latestTerm = c.LatestTerm
+			}
+			if g.subTerm == "" && c.SubTerm != "" {
+				g.subTerm = c.SubTerm
+			}
+		}
+		for _, ac := range c.AllCodes {
+			g.allCodes = appendUniqueString(g.allCodes, ac)
+		}
+		if c.Code != "" {
+			g.allCodes = appendUniqueString(g.allCodes, c.Code)
+		}
+		if c.OldCode != "" {
+			g.allCodes = appendUniqueString(g.allCodes, c.OldCode)
+		}
+		for _, ct := range c.CertTypes {
+			g.certTypes = appendUniqueString(g.certTypes, ct)
+		}
+		for _, pt := range c.ProgramTags {
+			g.programTags = appendUniqueString(g.programTags, pt)
 		}
 		g.teacherCount += tcCnt
 		g.variantCount++
@@ -315,10 +396,16 @@ func BuildSnapshot(data *store.SearchSnapshotData) *Snapshot {
 		g.rawCourseIDs = append(g.rawCourseIDs, c.ID)
 	}
 
-	// Build indexedCourses sorted by default popularity (teacherCount DESC, id ASC).
+	// Build indexedCourses sorted by default GPA popularity (gpaCnt DESC, teacherCount DESC, latestTerm, id ASC).
 	sort.Slice(groupOrder, func(i, j int) bool {
+		if groupOrder[i].gpaCnt != groupOrder[j].gpaCnt {
+			return groupOrder[i].gpaCnt > groupOrder[j].gpaCnt
+		}
 		if groupOrder[i].teacherCount != groupOrder[j].teacherCount {
 			return groupOrder[i].teacherCount > groupOrder[j].teacherCount
+		}
+		if groupOrder[i].latestTerm != groupOrder[j].latestTerm {
+			return groupOrder[i].latestTerm > groupOrder[j].latestTerm
 		}
 		return groupOrder[i].bestID < groupOrder[j].bestID
 	})
@@ -338,30 +425,74 @@ func BuildSnapshot(data *store.SearchSnapshotData) *Snapshot {
 		sKey := SearchKey(g.bestName)
 		py := BuildPinyin(g.bestName, false)
 		aliases := courseAliasesFor(sKey)
-		qBonus := math.Log1p(float64(g.teacherCount))*14.0 + math.Log1p(float64(g.totalSamples))*3.0
+		qBonus := math.Log1p(float64(g.gpaCnt))*14.0 + math.Log1p(float64(g.teacherCount))*4.0 + math.Log1p(float64(g.totalSamples))*3.0
+		if strings.HasPrefix(g.latestTerm, "2026-2027") {
+			qBonus += 8.0
+		} else if g.latestTerm != "" {
+			qBonus += 3.0
+		}
+		codesLower := make([]string, 0, len(g.allCodes))
+		for _, ac := range g.allCodes {
+			codesLower = appendUniqueString(codesLower, strings.ToLower(ac))
+		}
+		certLower := make([]string, 0, len(g.certTypes))
+		for _, ct := range g.certTypes {
+			certLower = append(certLower, strings.ToLower(ct))
+		}
+		tagsLower := make([]string, 0, len(g.programTags))
+		for _, pt := range g.programTags {
+			tagsLower = append(tagsLower, strings.ToLower(pt))
+		}
+		var codesOut []string
+		if len(g.allCodes) > 1 {
+			codesOut = g.allCodes
+		}
 		courses[i] = indexedCourse{
 			hit: store.CourseHit{
-				ID:           g.bestID,
-				Name:         g.bestName,
-				Code:         g.code,
-				College:      g.college,
-				TeacherCount: g.teacherCount,
-				VariantCount: vc,
-				AvgGPA:       avgGPA,
-				Source:       g.bestSource,
+				ID:              g.bestID,
+				Name:            g.bestName,
+				EnglishName:     g.englishName,
+				Code:            g.code,
+				OldCode:         g.oldCode,
+				Codes:           codesOut,
+				College:         g.college,
+				Credits:         g.credits,
+				WeeklyHours:     g.weeklyHours,
+				Category:        g.category,
+				GeneralGroup:    g.generalGroup,
+				GeneralBadge:    g.generalBadge,
+				CertTypes:       g.certTypes,
+				ProgramTags:     g.programTags,
+				HasPrerequisite: g.hasPrerequisite,
+				Status:          g.status,
+				LatestTerm:      g.latestTerm,
+				SubTerm:         g.subTerm,
+				TeacherCount:    g.teacherCount,
+				GPATeacherCount: g.gpaCnt,
+				VariantCount:    vc,
+				AvgGPA:          avgGPA,
+				Source:          g.bestSource,
 			},
-			canonicalKey:   g.ckey,
-			nameLower:      strings.ToLower(g.bestName),
-			searchKey:      sKey,
-			searchRunes:    []rune(sKey),
-			codeLower:      strings.ToLower(g.code),
-			collegeLower:   strings.ToLower(g.college),
-			pinyin:         py,
-			aliases:        aliases,
-			rawNamesLower:  g.rawNames,
-			totalSamples:   g.totalSamples,
-			excludeFromHot: isExcludedFromHotCourses(g.bestName),
-			qualityBonus:   qBonus,
+			canonicalKey:      g.ckey,
+			nameLower:         strings.ToLower(g.bestName),
+			englishLower:      strings.ToLower(g.englishName),
+			searchKey:         sKey,
+			searchRunes:       []rune(sKey),
+			codeLower:         strings.ToLower(g.code),
+			codesLower:        codesLower,
+			collegeLower:      strings.ToLower(g.college),
+			categoryLower:     strings.ToLower(g.category),
+			generalGroupLower: strings.ToLower(g.generalGroup),
+			generalBadgeLower: strings.ToLower(g.generalBadge),
+			certTypesLower:    certLower,
+			programTagsLower:  tagsLower,
+			pinyin:            py,
+			aliases:           aliases,
+			rawNamesLower:     g.rawNames,
+			totalSamples:      g.totalSamples,
+			gpaTeacherCount:   g.gpaCnt,
+			excludeFromHot:    isExcludedFromHotCourses(g.bestName),
+			qualityBonus:      qBonus,
 		}
 		for _, rid := range g.rawCourseIDs {
 			rawCourseIDToIdx[rid] = i
@@ -680,9 +811,14 @@ func scoreCourseToken(c *indexedCourse, tok *parsedToken) float64 {
 	if tok.key == "" {
 		return 0
 	}
-	// 1. Exact canonical / code / searchKey
+	// 1. Exact canonical / code (new, old, or secondary) / searchKey
 	if c.nameLower == tok.lower || c.searchKey == tok.key || (c.codeLower != "" && c.codeLower == tok.lower) {
 		return 1000
+	}
+	for _, cd := range c.codesLower {
+		if cd == tok.lower {
+			return 995
+		}
 	}
 	for _, rn := range c.rawNamesLower {
 		if rn == tok.lower {
@@ -710,14 +846,19 @@ func scoreCourseToken(c *indexedCourse, tok *parsedToken) float64 {
 			return 690 + sub*90
 		}
 	}
-	// 3. Prefix on display name / searchKey / code
+	// 3. Prefix on display name / searchKey / code (new or old)
 	if strings.HasPrefix(c.nameLower, tok.lower) || strings.HasPrefix(c.searchKey, tok.key) {
 		return 850
 	}
 	if c.codeLower != "" && strings.HasPrefix(c.codeLower, tok.lower) {
 		return 840
 	}
-	// 4. Substring on display name / searchKey / raw names
+	for _, cd := range c.codesLower {
+		if strings.HasPrefix(cd, tok.lower) {
+			return 830
+		}
+	}
+	// 4. Substring on display name / searchKey / raw names / English title
 	if strings.Contains(c.nameLower, tok.lower) || strings.Contains(c.searchKey, tok.key) {
 		return 780
 	}
@@ -725,6 +866,9 @@ func scoreCourseToken(c *indexedCourse, tok *parsedToken) float64 {
 		if strings.Contains(rn, tok.lower) {
 			return 770
 		}
+	}
+	if tok.isLatin && len(tok.lower) >= 3 && c.englishLower != "" && strings.Contains(c.englishLower, tok.lower) {
+		return 750
 	}
 	// 5. Alias prefix / contains
 	for _, a := range c.aliases {
@@ -832,9 +976,38 @@ func scoreCourseToken(c *indexedCourse, tok *parsedToken) float64 {
 			}
 		}
 	}
-	// 10. Course college
-	if c.collegeLower != "" && len(tok.runes) >= 2 && strings.Contains(c.collegeLower, tok.lower) {
-		return 420
+	// 10. Official catalog taxonomy: cert types, general group/badge, program tags, category, college
+	if len(tok.runes) >= 2 {
+		// Expand popular ZJU short keywords for certification & taxonomy search
+		taxQuery := tok.lower
+		switch taxQuery {
+		case "双创":
+			taxQuery = "创新创业"
+		case "心育":
+			taxQuery = "心理健康"
+		}
+		for _, ct := range c.certTypesLower {
+			if strings.Contains(ct, taxQuery) {
+				return 520
+			}
+		}
+		if c.generalGroupLower != "" && strings.Contains(c.generalGroupLower, taxQuery) {
+			return 500
+		}
+		if c.generalBadgeLower != "" && strings.Contains(c.generalBadgeLower, taxQuery) {
+			return 490
+		}
+		for _, pt := range c.programTagsLower {
+			if strings.Contains(pt, taxQuery) {
+				return 480
+			}
+		}
+		if c.categoryLower != "" && strings.Contains(c.categoryLower, taxQuery) {
+			return 450
+		}
+		if c.collegeLower != "" && strings.Contains(c.collegeLower, tok.lower) {
+			return 420
+		}
 	}
 	return 0
 }
@@ -1284,37 +1457,116 @@ func paginateTeachers(list []*indexedTeacher, limit, offset int) TeacherSearchRe
 	}
 }
 
-// SearchCourses performs high-recall, sub-millisecond canonical course search.
-func (e *Engine) SearchCourses(q string, limit int) ([]store.CourseHit, bool) {
-	if e == nil {
-		return nil, false
+// CourseSearchResult holds paginated course search / filter results.
+type CourseSearchResult struct {
+	Courses []store.CourseHit
+	Total   int
+	HasMore bool
+}
+
+func courseMatchesFilter(c *indexedCourse, f store.CourseSearchFilter) bool {
+	if f.HasGPA && c.gpaTeacherCount <= 0 {
+		return false
 	}
-	snap := e.snap.Load()
-	if snap == nil {
-		return nil, false
+	if f.College != "" && c.hit.College != f.College {
+		return false
 	}
-	if limit <= 0 || limit > 50 {
-		limit = 20
+	if f.Category != "" && c.hit.Category != f.Category {
+		return false
 	}
-	q = strings.TrimSpace(q)
-	if q == "" {
-		out := make([]store.CourseHit, 0, limit)
-		for i := range snap.courses {
-			c := &snap.courses[i]
-			if c.hit.TeacherCount <= 0 || c.excludeFromHot {
-				continue
-			}
-			out = append(out, c.hit)
-			if len(out) >= limit {
+	if f.GeneralGroup != "" && !strings.Contains(c.hit.GeneralGroup, f.GeneralGroup) {
+		return false
+	}
+	if f.GeneralBadge != "" && !strings.Contains(c.hit.GeneralBadge, f.GeneralBadge) {
+		return false
+	}
+	if f.Cert != "" {
+		want := f.Cert
+		switch want {
+		case "双创":
+			want = "创新创业"
+		case "心育":
+			want = "心理健康"
+		}
+		matched := false
+		for _, ct := range c.hit.CertTypes {
+			if strings.Contains(ct, want) {
+				matched = true
 				break
 			}
 		}
-		return out, true
+		if !matched {
+			return false
+		}
+	}
+	if f.Tag != "" {
+		matched := false
+		for _, pt := range c.hit.ProgramTags {
+			if pt == f.Tag {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func paginateCourses(list []store.CourseHit, limit, offset int) CourseSearchResult {
+	total := len(list)
+	if offset >= total {
+		return CourseSearchResult{Courses: []store.CourseHit{}, Total: total, HasMore: false}
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return CourseSearchResult{
+		Courses: list[offset:end],
+		Total:   total,
+		HasMore: end < total,
+	}
+}
+
+// SearchCoursesFiltered performs high-recall, sub-millisecond canonical course search with catalog filters.
+func (e *Engine) SearchCoursesFiltered(f store.CourseSearchFilter) (CourseSearchResult, bool) {
+	if e == nil {
+		return CourseSearchResult{}, false
+	}
+	snap := e.snap.Load()
+	if snap == nil {
+		return CourseSearchResult{}, false
+	}
+	if f.Limit <= 0 || f.Limit > 60 {
+		f.Limit = 20
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	q := strings.TrimSpace(f.Query)
+	hasFilter := f.College != "" || f.Category != "" || f.GeneralGroup != "" || f.GeneralBadge != "" || f.Cert != "" || f.Tag != "" || f.HasGPA
+
+	if q == "" {
+		matched := make([]store.CourseHit, 0, min(len(snap.courses), 128))
+		for i := range snap.courses {
+			c := &snap.courses[i]
+			if !hasFilter {
+				if c.gpaTeacherCount <= 0 || c.excludeFromHot {
+					continue
+				}
+			} else if !courseMatchesFilter(c, f) {
+				continue
+			}
+			matched = append(matched, c.hit)
+		}
+		return paginateCourses(matched, f.Limit, f.Offset), true
 	}
 
 	tokens := parseTokens(q)
 	if len(tokens) == 0 {
-		return []store.CourseHit{}, true
+		return CourseSearchResult{Courses: []store.CourseHit{}}, true
 	}
 
 	// Also build whole-query token so "微积分 甲 1" matches "微积分甲1" exact/prefix cleanly!
@@ -1334,6 +1586,9 @@ func (e *Engine) SearchCourses(q string, limit int) ([]store.CourseHit, bool) {
 
 	for i := range snap.courses {
 		c := &snap.courses[i]
+		if hasFilter && !courseMatchesFilter(c, f) {
+			continue
+		}
 		totalRel := 0.0
 		allMatched := true
 		for ti := range tokens {
@@ -1375,14 +1630,20 @@ func (e *Engine) SearchCourses(q string, limit int) ([]store.CourseHit, bool) {
 		return hits[i].c.hit.Name < hits[j].c.hit.Name
 	})
 
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
-	out := make([]store.CourseHit, len(hits))
+	all := make([]store.CourseHit, len(hits))
 	for i := range hits {
-		out[i] = hits[i].c.hit
+		all[i] = hits[i].c.hit
 	}
-	return out, true
+	return paginateCourses(all, f.Limit, f.Offset), true
+}
+
+// SearchCourses performs high-recall, sub-millisecond canonical course search.
+func (e *Engine) SearchCourses(q string, limit int) ([]store.CourseHit, bool) {
+	res, ok := e.SearchCoursesFiltered(store.CourseSearchFilter{Query: q, Limit: limit})
+	if !ok {
+		return nil, false
+	}
+	return res.Courses, true
 }
 
 // SearchColleges matches colleges by full name, ZJU nickname ("计院", "信电", "生仪"), or pinyin/initials.

@@ -206,7 +206,7 @@ func (s *Server) bootCourse(ctx context.Context, course string) *store.CourseDet
 		d, _, err := s.db.GetCourseDetail(ctx, course)
 		return d, err
 	})
-	if err != nil || len(detail.Rows) == 0 {
+	if err != nil || (len(detail.Rows) == 0 && detail.Code == "" && len(detail.Offerings) == 0 && detail.TotalSections == 0) {
 		return nil
 	}
 	return detail.Normalize()
@@ -366,7 +366,21 @@ func (s *Server) page(r *http.Request) (pageInfo, int) {
 			}
 		} else {
 			info.Title = summary.Name + " 课程绩点与任课教师 · 浙江大学 · 查老师 Pro"
-			info.Description = "查看浙江大学《" + summary.Name + "》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。"
+			var metaParts []string
+			if summary.Code != "" {
+				metaParts = append(metaParts, "课程代码 "+summary.Code)
+			}
+			if summary.College != "" {
+				metaParts = append(metaParts, summary.College)
+			}
+			if summary.Credits != nil {
+				metaParts = append(metaParts, fmt.Sprintf("%.1f 学分", *summary.Credits))
+			}
+			if len(metaParts) > 0 {
+				info.Description = "查看浙江大学《" + summary.Name + "》（" + strings.Join(metaParts, " · ") + "）不同任课教师的历史平均绩点、标准差、样本量与匿名教评。"
+			} else {
+				info.Description = "查看浙江大学《" + summary.Name + "》不同任课教师的历史平均绩点、标准差、样本量与匿名教评。"
+			}
 		}
 		if len(summary.Related) > 0 {
 			label := "部分任课教师"

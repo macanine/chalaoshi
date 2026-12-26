@@ -23,13 +23,27 @@ type SearchTeacherRow struct {
 
 // SearchCourseRow is a compact raw course row loaded into the in-memory search engine snapshot.
 type SearchCourseRow struct {
-	ID           int64
-	Name         string
-	CanonicalKey string
-	DisplayName  string
-	Code         string
-	College      string
-	Source       string
+	ID              int64
+	Name            string
+	EnglishName     string
+	CanonicalKey    string
+	DisplayName     string
+	Code            string
+	OldCode         string
+	AllCodes        []string
+	College         string
+	Credits         *float64
+	WeeklyHours     string
+	Category        string
+	GeneralGroup    string
+	GeneralBadge    string
+	CertTypes       []string
+	ProgramTags     []string
+	HasPrerequisite *bool
+	Status          string
+	LatestTerm      string
+	SubTerm         string
+	Source          string
 }
 
 // SearchLinkRow links a teacher and a course with GPA/sample stats for snapshot indexing.
@@ -87,8 +101,12 @@ func (s *Store) LoadSearchSnapshot(ctx context.Context) (*SearchSnapshotData, er
 	}
 
 	cRows, err := s.pool.Query(ctx, `
-		SELECT id, name, COALESCE(NULLIF(canonical_key, ''), name),
-		       COALESCE(NULLIF(display_name, ''), name), code, college, source
+		SELECT id, name, english_name, COALESCE(NULLIF(canonical_key, ''), name),
+		       COALESCE(NULLIF(display_name, ''), name),
+		       code, old_code, COALESCE(all_codes, '{}'), college,
+		       credits, weekly_hours, category, general_group, general_badge,
+		       COALESCE(cert_types, '{}'), COALESCE(program_tags, '{}'),
+		       has_prerequisite, status, latest_term, sub_term, source
 		FROM courses
 	`)
 	if err != nil {
@@ -97,7 +115,11 @@ func (s *Store) LoadSearchSnapshot(ctx context.Context) (*SearchSnapshotData, er
 	for cRows.Next() {
 		var r SearchCourseRow
 		if err := cRows.Scan(
-			&r.ID, &r.Name, &r.CanonicalKey, &r.DisplayName, &r.Code, &r.College, &r.Source,
+			&r.ID, &r.Name, &r.EnglishName, &r.CanonicalKey, &r.DisplayName,
+			&r.Code, &r.OldCode, &r.AllCodes, &r.College,
+			&r.Credits, &r.WeeklyHours, &r.Category, &r.GeneralGroup, &r.GeneralBadge,
+			&r.CertTypes, &r.ProgramTags,
+			&r.HasPrerequisite, &r.Status, &r.LatestTerm, &r.SubTerm, &r.Source,
 		); err != nil {
 			cRows.Close()
 			return nil, err

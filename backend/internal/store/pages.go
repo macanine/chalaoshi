@@ -12,6 +12,9 @@ import (
 type PageSummary struct {
 	Name     string
 	College  string
+	Code     string
+	Credits  *float64
+	Category string
 	Comments int
 	Related  []string
 }
@@ -38,18 +41,29 @@ func (s *Store) PageSummary(ctx context.Context, tid int64, course string) (Page
 			SELECT
 				COALESCE(NULLIF(MAX(CASE WHEN c.display_name <> '' THEN c.display_name END), ''), $2),
 				COALESCE(MAX(NULLIF(c.college, '')), ''),
+				COALESCE(MAX(NULLIF(c.code, '')), ''),
+				MAX(c.credits),
+				COALESCE(MAX(NULLIF(c.category, '')), ''),
 				ARRAY(
 					SELECT tc.teacher_name
 					FROM teacher_courses tc
 					JOIN courses c2 ON c2.id = tc.course_id
-					WHERE ($1 <> '' AND c2.canonical_key = $1) OR c2.name = $2
+					WHERE ($1 <> '' AND c2.canonical_key = $1)
+					   OR c2.name = $2
+					   OR UPPER(c2.code) = UPPER($2)
+					   OR UPPER(c2.old_code) = UPPER($2)
+					   OR UPPER($2) = ANY(c2.all_codes)
 					GROUP BY tc.teacher_name
 					ORDER BY MAX(tc.sample_count) DESC, tc.teacher_name
 					LIMIT 5
 				)
 			FROM courses c
-			WHERE ($1 <> '' AND c.canonical_key = $1) OR c.name = $2
-			HAVING COUNT(*) > 0`, ck, course).Scan(&summary.Name, &summary.College, &summary.Related)
+			WHERE ($1 <> '' AND c.canonical_key = $1)
+			   OR c.name = $2
+			   OR UPPER(c.code) = UPPER($2)
+			   OR UPPER(c.old_code) = UPPER($2)
+			   OR UPPER($2) = ANY(c.all_codes)
+			HAVING COUNT(*) > 0`, ck, course).Scan(&summary.Name, &summary.College, &summary.Code, &summary.Credits, &summary.Category, &summary.Related)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return summary, ErrNotFound
