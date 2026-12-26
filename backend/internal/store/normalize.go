@@ -193,16 +193,6 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 	if err != nil {
 		return rep, err
 	}
-	// Verified ZJU bilingual parenthesized names where upstream GPA table uses "English(中文)"
-	// while the teacher profile page uses only the Chinese name (or spaced English in parens).
-	// Each mapping was verified against official zju.edu.cn faculty pages.
-	verifiedBilingualTID := map[string]int64{
-		"chenji吉晨":         6994,  // 吉晨 · 信息与电子工程学院 (chen.ji@zju.edu.cn)
-		"leechoonghyun李忠贤": 8875,  // 李忠贤 · 信息与电子工程学院 (ChoongHyun Lee)
-		"leekang李康":        10696, // 李康（Kang Lee）· 心理与行为科学系
-		"lohpeisun罗佩珊":     4321,  // 罗佩珊 · 海洋学院 (psloh@zju.edu.cn)
-		"狄大卫daweidi":       5446,  // 狄大卫 · 光电科学与工程学院 (Dawei Di)
-	}
 	type tcLink struct {
 		id  int64
 		tid int64
@@ -218,7 +208,7 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 		mk := normalize.TeacherMatchKey(tName)
 		if tid, ok := mkToTID[mk]; ok {
 			links = append(links, tcLink{id: id, tid: tid})
-		} else if tid, ok := verifiedBilingualTID[mk]; ok && existsTID[tid] {
+		} else if tid, ok := normalize.VerifiedBilingualTID[mk]; ok && existsTID[tid] {
 			links = append(links, tcLink{id: id, tid: tid})
 		}
 	}
@@ -411,6 +401,7 @@ func (s *Store) BackfillNormalization(ctx context.Context) (BackfillReport, erro
 					sample_count = $6,
 					local_gpa_sum = $7,
 					local_gpa_count = $8,
+					source = CASE WHEN $6 > 0 AND source = 'catalog' THEN 'upstream' ELSE source END,
 					updated_at = now()
 				WHERE id = $1
 			`, m.winnerID, m.gpaText, m.gpaMean, m.gpaStd, m.countText, m.count, m.localSum, m.localCnt)

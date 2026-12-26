@@ -73,6 +73,7 @@ func main() {
 	workers := flag.Int("workers", 6, "concurrent crawler workers")
 	rps := flag.Float64("rps", 5.0, "global max upstream requests per second (keeps 429 near zero)")
 	skipCourses := flag.Bool("skip-courses", false, "skip Phase 2 course GPA crawl")
+	retryErrors := flag.Bool("retry-errors", false, "only retry teachers with error checkpoints missing comments (ordered by comment count desc)")
 	flag.Parse()
 
 	cfg := config.Load()
@@ -178,20 +179,45 @@ func main() {
 		return nil, lastErr
 	}
 
-	doneTIDs, err := db.LoadCompletedCrawlTIDs(ctx)
-	if err != nil {
-		log.Fatalf("load checkpoints: %v", err)
-	}
-
-	todo := make([]int64, 0, *endTID-*startTID+1)
-	for tid := *startTID; tid <= *endTID; tid++ {
-		if !doneTIDs[tid] {
-			todo = append(todo, tid)
+	var todo []int64
+	if *retryErrors {
+		rows, err := pool.Query(ctx, `
+			SELECT t.tid
+			FROM teachers t
+			JOIN crawl_checkpoints cc ON cc.tid = t.tid
+			WHERE cc.status = 'error'
+			  AND t.upstream_comment_count > 0
+			  AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.tid = t.tid)
+			ORDER BY t.upstream_comment_count DESC, t.tid ASC
+		`)
+		if err != nil {
+			log.Fatalf("load error checkpoints: %v", err)
 		}
-	}
+		for rows.Next() {
+			var tid int64
+			if err := rows.Scan(&tid); err == nil {
+				todo = append(todo, tid)
+			}
+		}
+		rows.Close()
+		log.Printf("[fullcrawl] Retry-errors mode: %d teachers with error checkpoints & missing comments | workers=%d rps=%.1f",
+			len(todo), *workers, *rps)
+	} else {
+		doneTIDs, err := db.LoadCompletedCrawlTIDs(ctx)
+		if err != nil {
+			log.Fatalf("load checkpoints: %v", err)
+		}
 
-	log.Printf("[fullcrawl] Phase 1: Teacher full scan [%d..%d] | already done: %d | remaining: %d | workers=%d rps=%.1f",
-		*startTID, *endTID, len(doneTIDs), len(todo), *workers, *rps)
+		todo = make([]int64, 0, *endTID-*startTID+1)
+		for tid := *startTID; tid <= *endTID; tid++ {
+			if !doneTIDs[tid] {
+				todo = append(todo, tid)
+			}
+		}
+
+		log.Printf("[fullcrawl] Phase 1: Teacher full scan [%d..%d] | already done: %d | remaining: %d | workers=%d rps=%.1f",
+			*startTID, *endTID, len(doneTIDs), len(todo), *workers, *rps)
+	}
 
 	var (
 		processed     atomic.Int64
@@ -208,34 +234,24 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for tid := range jobs {
-				detail, fetchErr := fetchDetailWithRetry(tid)
-				if fetchErr != nil {
-					var uErr *upstream.UpstreamError
-					if errors.As(fetchErr, &uErr) && (uErr.UpstreamStatus == 404 || uErr.Code == "teacher_not_found") {
-						db.MarkCrawlCheckpoint(ctx, tid, "not_found")
-						notFoundCount.Add(1)
+				if *retryErrors {
+					comments, cErr := fetchCommentsWithRetry(tid)
+					if cErr != nil {
+						var uErr *upstream.UpstreamError
+						if errors.As(cErr, &uErr) && uErr.UpstreamStatus == 404 {
+							db.MarkCommentsSynced(ctx, tid)
+							db.MarkCrawlCheckpoint(ctx, tid, "ok")
+							notFoundCount.Add(1)
+						} else {
+							errCount.Add(1)
+						}
 					} else {
-						db.MarkCrawlCheckpoint(ctx, tid, "error")
-						errCount.Add(1)
-					}
-				} else {
-					if err := db.UpsertTeacherDetail(ctx, detail); err != nil {
-						errCount.Add(1)
-					} else {
-						foundTeachers.Add(1)
-						if detail.CommentCount > 0 {
-							comments, cErr := fetchCommentsWithRetry(tid)
-							if cErr == nil {
-								if len(comments) > 0 {
-									if uErr := db.UpsertUpstreamComments(ctx, tid, comments); uErr == nil {
-										savedComments.Add(int64(len(comments)))
-									}
-								} else {
-									db.MarkCommentsSynced(ctx, tid)
-								}
+						if len(comments) > 0 {
+							if uErr := db.UpsertUpstreamComments(ctx, tid, comments); uErr == nil {
+								savedComments.Add(int64(len(comments)))
+								foundTeachers.Add(1)
 								db.MarkCrawlCheckpoint(ctx, tid, "ok")
 							} else {
-								db.MarkCrawlCheckpoint(ctx, tid, "error")
 								errCount.Add(1)
 							}
 						} else {
@@ -243,10 +259,47 @@ func main() {
 							db.MarkCrawlCheckpoint(ctx, tid, "ok")
 						}
 					}
+				} else {
+					detail, fetchErr := fetchDetailWithRetry(tid)
+					if fetchErr != nil {
+						var uErr *upstream.UpstreamError
+						if errors.As(fetchErr, &uErr) && (uErr.UpstreamStatus == 404 || uErr.Code == "teacher_not_found") {
+							db.MarkCrawlCheckpoint(ctx, tid, "not_found")
+							notFoundCount.Add(1)
+						} else {
+							db.MarkCrawlCheckpoint(ctx, tid, "error")
+							errCount.Add(1)
+						}
+					} else {
+						if err := db.UpsertTeacherDetail(ctx, detail); err != nil {
+							errCount.Add(1)
+						} else {
+							foundTeachers.Add(1)
+							if detail.CommentCount > 0 {
+								comments, cErr := fetchCommentsWithRetry(tid)
+								if cErr == nil {
+									if len(comments) > 0 {
+										if uErr := db.UpsertUpstreamComments(ctx, tid, comments); uErr == nil {
+											savedComments.Add(int64(len(comments)))
+										}
+									} else {
+										db.MarkCommentsSynced(ctx, tid)
+									}
+									db.MarkCrawlCheckpoint(ctx, tid, "ok")
+								} else {
+									db.MarkCrawlCheckpoint(ctx, tid, "error")
+									errCount.Add(1)
+								}
+							} else {
+								db.MarkCommentsSynced(ctx, tid)
+								db.MarkCrawlCheckpoint(ctx, tid, "ok")
+							}
+						}
+					}
 				}
 
 				n := processed.Add(1)
-				if n%200 == 0 || n == int64(len(todo)) {
+				if n%50 == 0 || n == int64(len(todo)) {
 					elapsed := time.Since(started).Round(time.Second)
 					rate := float64(n) / time.Since(started).Seconds()
 					log.Printf("[fullcrawl] Phase 1: %d/%d (%.1f%%) | found=%d 404=%d err=%d comments=%d | %.1f tid/s | elapsed=%s",

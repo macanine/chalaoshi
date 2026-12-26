@@ -316,3 +316,122 @@ func TeacherMatchKey(s string) string {
 func CollegeDisplayName(s string) string {
 	return TeacherDisplayName(s)
 }
+
+// VerifiedBilingualTID maps ZJU-verified bilingual parenthesized teacher match keys
+// (e.g. "Chen Ji（吉晨）") to their canonical upstream teacher TID.
+var VerifiedBilingualTID = map[string]int64{
+	"chenji吉晨":         6994,  // 吉晨 · 信息与电子工程学院
+	"leechoonghyun李忠贤": 8875,  // 李忠贤 · 信息与电子工程学院
+	"leekang李康":        10696, // 李康（Kang Lee）· 心理与行为科学系
+	"lohpeisun罗佩珊":     4321,  // 罗佩珊 · 海洋学院
+	"狄大卫daweidi":       5446,  // 狄大卫 · 光电科学与工程学院
+}
+
+// CollegeFamily normalizes historical ZJU college renames and split units so homonym
+// disambiguation works accurately across 2002–2027 teaching records.
+func CollegeFamily(c string) string {
+	c = CollegeDisplayName(c)
+	if c == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(c, "物理"):
+		return "物理"
+	case strings.Contains(c, "数学"):
+		return "数学"
+	case strings.Contains(c, "化学工程") || strings.Contains(c, "化工"):
+		return "化工"
+	case strings.Contains(c, "高分子"):
+		return "高分子"
+	case strings.Contains(c, "化学系") || c == "化学":
+		return "化学"
+	case strings.Contains(c, "外语") || strings.Contains(c, "外国语"):
+		return "外语"
+	case strings.Contains(c, "文学院") || strings.Contains(c, "历史") || strings.Contains(c, "哲学") || strings.Contains(c, "人文") || strings.Contains(c, "艺术与考古"):
+		return "人文"
+	case strings.Contains(c, "体育") || strings.Contains(c, "教育学院"):
+		return "体教"
+	case strings.Contains(c, "计算机") || strings.Contains(c, "软件学院") || strings.Contains(c, "人工智能"):
+		return "计软"
+	case strings.Contains(c, "医学") || strings.Contains(c, "脑科学") || strings.Contains(c, "口腔") || strings.Contains(c, "公共卫生") || strings.HasPrefix(c, "附属"):
+		return "医学"
+	case strings.Contains(c, "地科") || strings.Contains(c, "地球科学"):
+		return "地科"
+	case strings.Contains(c, "心理健康教育") || strings.Contains(c, "学生工作") || c == "学工部":
+		return "学工"
+	case strings.Contains(c, "心理"):
+		return "心理"
+	case strings.Contains(c, "生命科学"):
+		return "生科"
+	case strings.Contains(c, "马克思主义") || strings.Contains(c, "思想政治理论"):
+		return "马院"
+	case strings.Contains(c, "法学院"):
+		return "法学"
+	case strings.Contains(c, "机械") && !strings.Contains(c, "能源"):
+		return "机械"
+	case strings.Contains(c, "能源") && !strings.Contains(c, "机械"):
+		return "能源"
+	case strings.Contains(c, "信息与电子") || strings.Contains(c, "微电子"):
+		return "信电"
+	case strings.Contains(c, "光电"):
+		return "光电"
+	case strings.Contains(c, "控制"):
+		return "控制"
+	case strings.Contains(c, "电气"):
+		return "电气"
+	case strings.Contains(c, "材料") && !strings.Contains(c, "化学"):
+		return "材料"
+	case strings.Contains(c, "建筑工程"):
+		return "建工"
+	case strings.Contains(c, "环境与资源"):
+		return "环资"
+	case strings.Contains(c, "农业与生物技术"):
+		return "农学"
+	case strings.Contains(c, "动物科学"):
+		return "动科"
+	case strings.Contains(c, "生物系统工程"):
+		return "生工食品"
+	case strings.Contains(c, "生物医学工程"):
+		return "生仪"
+	case strings.Contains(c, "航空航天"):
+		return "航院"
+	case strings.Contains(c, "海洋"):
+		return "海洋"
+	case strings.Contains(c, "药学"):
+		return "药学"
+	case strings.Contains(c, "传媒"):
+		return "传媒"
+	case strings.Contains(c, "经济学院"):
+		return "经济"
+	default:
+		return c
+	}
+}
+
+// IsCoreTeachingCollege reports whether a ZJU unit is a current degree-granting teaching
+// college rather than an administrative unit, cross-school hub, or obsolete pre-2009
+// umbrella college (where faculty from other departments routinely teach).
+func IsCoreTeachingCollege(c string) bool {
+	c = CollegeDisplayName(c)
+	if c == "" {
+		return false
+	}
+	for _, exact := range []string{
+		"理学院", "信息科学与工程学院", "材料与化学工程学院", "机械与能源工程学院",
+		"国际教育学院", "国际联合学院", "继续教育学院", "城市学院", "宁波理工学院",
+	} {
+		if c == exact {
+			return false
+		}
+	}
+	for _, nonCore := range []string{
+		"学工部", "学生工作", "团委", "人武部", "心理健康教育与咨询中心",
+		"就业指导", "创新创业学院", "本科生院", "求是学院", "竺可桢学院",
+		"党委", "校长办公室", "图书馆", "信息技术中心", "研究院",
+	} {
+		if strings.Contains(c, nonCore) {
+			return false
+		}
+	}
+	return true
+}

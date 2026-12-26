@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"log"
 	"os"
 	"regexp"
@@ -173,15 +174,18 @@ type teacherCandidate struct {
 }
 
 var (
-	campusRe  = regexp.MustCompile(`(紫金港|玉泉|西溪|华家池|之江|舟山|海宁)`)
-	digitsRe  = regexp.MustCompile(`^[\d\s\-_]+$`)
-	emailRe   = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
-	teacherSp = regexp.MustCompile(`[/,，、;；]+`)
+	campusRe       = regexp.MustCompile(`(紫金港|玉泉|西溪|华家池|之江|舟山|海宁)`)
+	digitsRe       = regexp.MustCompile(`^[\d\s\-_]+$`)
+	workIDPrefixRe = regexp.MustCompile(`^\d{5,9}\|`)
+	emailRe        = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
+	teacherSp      = regexp.MustCompile(`[/,，、;；|]+`)
 )
 
 func cleanDash(s string) string {
-	s = normalize.NormalizeSpaces(s)
-	if s == "" || s == "-" || s == "—" || s == "无" || s == "无。" || s == "暂无" || s == "无预修要求" {
+	s = normalize.NormalizeSpaces(html.UnescapeString(s))
+	low := strings.ToLower(s)
+	switch low {
+	case "", "-", "--", "—", "/", "无", "无。", "暂无", "无预修要求", "无先修要求", "无先修课程", "无要求", "none", "n/a", "null":
 		return ""
 	}
 	return s
@@ -329,7 +333,7 @@ func isValidTeacherName(name string) bool {
 	if digitsRe.MatchString(name) {
 		return false
 	}
-	for _, bad := range []string{"助教", "待定", "未定", "暂无", "外教", "全体教师", "课题组", "教学团队", "测试"} {
+	for _, bad := range []string{"助教", "待定", "未定", "暂无", "外教", "外聘", "全体教师", "课题组", "教学团队", "测试"} {
 		if strings.Contains(name, bad) {
 			return false
 		}
@@ -342,6 +346,8 @@ func splitTeachers(raw string) []string {
 	if raw == "" {
 		return nil
 	}
+	// Strip leading ZJU work ID prefixes like "0010057|张丹丹" before splitting on "|".
+	raw = workIDPrefixRe.ReplaceAllString(raw, "")
 	parts := teacherSp.Split(raw, -1)
 	var out []string
 	for _, p := range parts {
@@ -370,35 +376,8 @@ func appendUnique(dst []string, items ...string) []string {
 	return dst
 }
 
-// collegeFamily normalizes historical ZJU college renames so homonym matching works accurately.
 func collegeFamily(c string) string {
-	c = normalize.CollegeDisplayName(c)
-	switch {
-	case strings.Contains(c, "物理"):
-		return "物理"
-	case strings.Contains(c, "数学"):
-		return "数学"
-	case strings.Contains(c, "化学系") || c == "化学":
-		return "化学"
-	case strings.Contains(c, "外语") || strings.Contains(c, "外国语"):
-		return "外语"
-	case strings.Contains(c, "文学院") || strings.Contains(c, "历史") || strings.Contains(c, "哲学") || strings.Contains(c, "人文"):
-		return "人文"
-	case strings.Contains(c, "体育") || strings.Contains(c, "教育学院"):
-		return "体教"
-	case strings.Contains(c, "计算机") || strings.Contains(c, "软件学院"):
-		return "计软"
-	case strings.Contains(c, "医学") || strings.Contains(c, "脑科学") || strings.Contains(c, "口腔") || strings.Contains(c, "公共卫生"):
-		return "医学"
-	case strings.Contains(c, "地科") || strings.Contains(c, "地球科学"):
-		return "地科"
-	case strings.Contains(c, "心理"):
-		return "心理"
-	case strings.Contains(c, "生命科学"):
-		return "生科"
-	default:
-		return c
-	}
+	return normalize.CollegeFamily(c)
 }
 
 func pickBestCollege(recent, all map[string]int) string {
@@ -739,7 +718,7 @@ func main() {
 				score += 5
 			}
 
-			en := normalize.NormalizeSpaces(rc.Kcywmc)
+			en := normalize.NormalizeSpaces(html.UnescapeString(rc.Kcywmc))
 			ctype := cleanDash(rc.Kclx)
 			prereq := cleanDash(rc.Yxyq)
 			exempt := cleanDash(rc.Bdsqmtbzmc)
@@ -917,9 +896,29 @@ func main() {
 	}
 	tRows.Close()
 
+	// Load teacher_aliases so bilingual/merged mappings always resolve to canonical TID.
+	aliasMap := make(map[int64]int64)
+	if aRows, err := pool.Query(ctx, `SELECT alias_tid, canonical_tid FROM teacher_aliases`); err == nil {
+		for aRows.Next() {
+			var a, c int64
+			if aRows.Scan(&a, &c) == nil {
+				aliasMap[a] = c
+			}
+		}
+		aRows.Close()
+	}
+
 	// Helper: resolve a teacher (name, college) against teachersByMK
 	resolveTeacher := func(name, college string) *dbTeacher {
 		mk := normalize.TeacherMatchKey(name)
+		if tid, ok := normalize.VerifiedBilingualTID[mk]; ok {
+			if c, aliased := aliasMap[tid]; aliased {
+				tid = c
+			}
+			if t := teacherByTID[tid]; t != nil {
+				return t
+			}
+		}
 		list := teachersByMK[mk]
 		if len(list) == 0 {
 			return nil
@@ -956,6 +955,9 @@ func main() {
 	// 4. Insert brand-new teachers from ZJU sections (not yet in teachers table)
 	var newTeacherList []*teacherCandidate
 	for mk, cand := range teacherCands {
+		if _, ok := normalize.VerifiedBilingualTID[mk]; ok {
+			continue
+		}
 		if len(teachersByMK[mk]) == 0 {
 			newTeacherList = append(newTeacherList, cand)
 		}
